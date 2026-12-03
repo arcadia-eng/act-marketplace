@@ -448,9 +448,6 @@ const atId = (id: string, machine?: string) => `${machine ? `${machine}: ` : ""}
  * A settle the page cut off. The cursor has the state and not the reply; the line still names the chat, once.
  * A question, a workflow ask and `interrupted` are not here: those lanes are read whole.
  */
-export const offPageLines = (before: Map<string, string>, off: Map<string, string>, machine?: string): string[] =>
-  offPageEvents(before, off, machine).map(e => e.line);
-
 export function offPageEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
   const out: WatchEvent[] = [];
   for (const [id, mark] of off) {
@@ -466,9 +463,6 @@ export function offPageEvents(before: Map<string, string>, off: Map<string, stri
  * A person is waiting on a chat the page cut off and the detail read did not return. The watcher exits on it,
  * the same as a question on the page; the line has no question text because the cursor does not carry one.
  */
-export const offPageAnswers = (before: Map<string, string>, off: Map<string, string>, machine?: string): string[] =>
-  offPageAnswerEvents(before, off, machine).map(e => e.line);
-
 export function offPageAnswerEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
   const out: WatchEvent[] = [];
   const at = (id: string, kind: WatchKind, said: string) => out.push({ threadId: id, kind, line: `[act] ${atId(id, machine)} ${said}`, ...(machine ? { machine } : {}) });
@@ -485,9 +479,6 @@ export function offPageAnswerEvents(before: Map<string, string>, off: Map<string
  * A chat the previous read was still waiting on, now in neither the page nor the cursor: archived or deleted.
  * One that had already settled is not named; its line already went out. `cursor` is this read's matched set.
  */
-export const fleetGone = (before: Map<string, string>, rows: FleetRow[], cursor: Map<string, string>, machine?: string): string[] =>
-  fleetGoneEvents(before, rows, cursor, machine).map(e => e.line);
-
 export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], cursor: Map<string, string>, machine?: string): WatchEvent[] {
   const seen = new Set(rows.map(r => r.threadId));
   for (const id of cursor.keys()) seen.add(id);
