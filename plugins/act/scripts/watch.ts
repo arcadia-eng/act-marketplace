@@ -1,31 +1,4 @@
 #!/usr/bin/env bun
-// One line per event over a batch of Act chats, or one workflow run,
-// then exit when the batch settles or a chat needs an answer. Claude Code's
-// Monitor turns each line into a wake-up, and a background command's exit
-// wakes the session: arm one watcher per batch, not one per chat. Stays
-// quiet while the chats work. Exits by itself before Monitor's 30 minute
-// kill so a batch that is still going can be re-armed.
-//
-//   bun scripts/watch.ts --thread <id>                                       one chat
-//   bun scripts/watch.ts --fleet --lane-prefix p [--machines a,b | "*"]      a batch by lane-key prefix
-//   bun scripts/watch.ts --machine <name> [--lane-prefix p]                  one remote machine's batch
-//   bun scripts/watch.ts --run <wfr_id> [--machine <name>]                   one workflow run (this machine, or that one)
-//   bun scripts/watch.ts --follow [--lane-prefix p]... [--thread <id>]...    everything a lead follows, in one process
-//   bun scripts/watch.ts --follow --forever                                  the plugin's monitor: what follow.json names
-//   bun scripts/watch.ts --follow --add|--remove [--lane-prefix p]... [--thread <id>]... [--machines m]
-//
-// Every mode takes --url <act> (ACT_URL), --cursor <file> (what the
-// last arm saw, so a re-arm prints no event twice) and --until all-settled
-// (the only exit mode; it is the default).
-//
-// --follow never exits on a settle or a question: it prints the same lines
-// for every filter until Monitor's cap, then one line saying so. Its cursor
-// and marks default to follow.json in the plugin's data folder. --json prints
-// each event as {content, meta}; --forever has no cap and ends with the
-// Claude Code session (CLAUDE_PID), its parent, or a piped stdin closing.
-// --forever with no filter is monitors/monitors.json's command: it follows
-// follow.json's `follows`, which --add and --remove edit, and takes up a
-// change within seconds.
 
 import { fstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,7 +36,6 @@ function flag(argv: readonly string[], name: string): string | null {
   return argv[at + 1] ?? null;
 }
 
-/** Every value a repeatable flag was given. */
 function flags(argv: readonly string[], name: string): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) if (argv[i] === name && argv[i + 1] !== undefined) out.push(argv[++i]!);
@@ -75,7 +47,6 @@ function usage(message: string): never {
   process.exit(2);
 }
 
-/** One lane of GET /api/lanes, narrowed to what the lines say. */
 function snapOf(row: Record<string, unknown>): LaneSnap | null {
   if (typeof row.state !== "string") return null;
   const asked = row.question && typeof row.question === "object" ? row.question as { title?: unknown; kind?: unknown } : undefined;
@@ -124,7 +95,6 @@ function laneOf(body: unknown, threadId: string): LaneSnap | null {
   return row ? snapOf(row) : null;
 }
 
-/** A lane's `landed` (the PR its landing notice named), narrowed. */
 function landedOf(v: unknown): LaneSnap["landed"] | undefined {
   if (!v || typeof v !== "object") return undefined;
   const l = v as { pr?: unknown; merge?: unknown; at?: unknown };
@@ -132,7 +102,6 @@ function landedOf(v: unknown): LaneSnap["landed"] | undefined {
   return { pr: l.pr, ...(typeof l.merge === "string" ? { merge: l.merge } : {}), ...(typeof l.at === "number" ? { at: l.at } : {}) };
 }
 
-/** A lane's `parked` (whose plan it waits for, until when), narrowed. */
 function parkedOf(v: unknown): LaneSnap["parked"] | undefined {
   if (!v || typeof v !== "object") return undefined;
   const p = v as { until?: unknown; model?: unknown };
@@ -187,8 +156,6 @@ function emit(line: string): void {
   process.stdout.write(`${line}\n`);
 }
 
-// --- one API read, with the headers a wait needs -----------------------------------
-
 /** `timedOutS`: no answer within the budget (the server is up, busy); `error`: the connection itself failed. */
 type Read = { ok: true; body: unknown } | { ok: false; status: number; timedOutS?: number; error?: string; detail?: string };
 
@@ -228,7 +195,6 @@ const why = (o: Read) =>
 /** A 400 whose body is about the cursor ("since is not a cursor for these filters"): that server cannot read our stored one. */
 const cursorRejected = (o: Read) => !o.ok && o.status === 400 && /cursor/i.test(o.detail ?? "");
 
-/** A lanes answer into the rows the fleet step takes. */
 function fleetRowsOf(body: unknown): { rows: FleetRow[]; cursor?: string; nextPage?: string; cursorReset?: boolean; total: number | null; complete: boolean } | null {
   if (!body || typeof body !== "object") return null;
   const lanes = (body as { lanes?: unknown }).lanes;
@@ -269,7 +235,6 @@ function shortOf(v: unknown): Pick<RunSnap, "short"> {
   return failed || notRun.length ? { short: { failed, notRun } } : {};
 }
 
-/** A run status answer into the snapshot the run step takes. */
 function runSnapOf(runId: string, body: unknown): { snap: RunSnap; cursor?: string } | null {
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
@@ -318,8 +283,6 @@ function runSnapOf(runId: string, body: unknown): { snap: RunSnap; cursor?: stri
     ...(typeof b.cursor === "string" ? { cursor: b.cursor } : {}),
   };
 }
-
-// --- the cursor file: what the last arm saw ----------------------------------------
 
 interface Persisted { v: 2; scope: string; cursors: Record<string, string>; marks: Record<string, Record<string, string>>; runs: Record<string, string> }
 
@@ -372,8 +335,6 @@ function saveFollow(path: string, mine: Record<string, FollowSource>, told: Reco
   for (const byId of Object.values(file.told)) for (const id of Object.keys(byId)) if (!live.has(id)) delete byId[id];
   writeCursor(path, JSON.stringify(file));
 }
-
-// --- arguments ----------------------------------------------------------------------
 
 const argv = process.argv.slice(2);
 const follow = argv.includes("--follow");
@@ -431,8 +392,6 @@ function emitEvent(e: WatchEvent): void {
   if (e.machine) meta.machine = e.machine;
   emit(JSON.stringify({ content: e.line, meta }));
 }
-
-// --- the fleet: one read per machine, lines as each answers --------------------------
 
 interface Target { label: string; api: string; here: boolean }
 
@@ -619,7 +578,6 @@ async function watchSources(spec: Spec = cliSpec, stop?: AbortSignal): Promise<v
       /** Answered at least once this arm: its rows are a read, not the empty start. */
       primed: false,
       misses: 0,
-      /** Connection failures in a row (DOWN_AFTER). */
       fails: 0,
       /** The slow or unreadable line was printed for this streak of misses. */
       told: false,
@@ -793,8 +751,6 @@ async function watchSources(spec: Spec = cliSpec, stop?: AbortSignal): Promise<v
   }
 }
 
-// --- one workflow run ------------------------------------------------------------------
-
 async function watchRun(): Promise<never> {
   const run = runId!;
   // a run on another machine is read through this machine's relay surface, as a remote fleet is
@@ -861,8 +817,6 @@ async function watchRun(): Promise<never> {
     await Bun.sleep(1000);
   }
 }
-
-// --- the monitor: what follow.json names, for the whole session ----------------------------
 
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; }
@@ -938,8 +892,6 @@ function editFollowFile(): never {
   else emit(`[act] no monitor runs on this file (plugin monitors start only in interactive sessions): arm Monitor with persistent true and no timeout_ms on: sh "${join(import.meta.dir, "bun.sh")}" "${import.meta.path}" --follow --forever --cursor "${followFile}"`);
   process.exit(0);
 }
-
-// --- one chat (the original mode) --------------------------------------------------------
 
 if (forever) endWithSession();
 if (editing) editFollowFile();

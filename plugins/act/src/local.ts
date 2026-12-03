@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { LaneSnap } from "./format.js";
 
 export const CLIENT_HEADER = "x-act-client";
 export const SESSION_HEADER = "x-act-session";
@@ -48,6 +49,13 @@ export async function localGet(base: string, path: string, ms: number, fetchFn: 
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function readLocalLanes(base: string, ms: number): Promise<LaneSnap[] | null> {
+  const body = await localGet(base, "/api/lanes?limit=30", ms);
+  if (!body) return null;
+  const lanes = (body as { lanes?: unknown }).lanes;
+  return Array.isArray(lanes) ? lanes : [];
 }
 
 export async function probeApp(base: string, ms = 400, fetchFn?: typeof fetch): Promise<boolean> {

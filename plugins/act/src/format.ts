@@ -107,8 +107,3 @@ export function renderStatus(input: StatusInput): string {
   if (input.notes?.length) parts.push("", ...input.notes);
   return parts.join("\n");
 }
-
-/** True when a rendered report leaked a marker the caller planted in a credential. */
-export function leaked(report: string, secret: string): boolean {
-  return secret.length > 0 && report.includes(secret);
-}

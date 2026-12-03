@@ -1,10 +1,7 @@
 #!/usr/bin/env bun
-// /act:status against the local app. Prints a fixed report. When the
-// app is down, says so and stops: the command then uses the MCP tools,
-// which cover the remote account too.
 
-import { renderStatus, type LaneSnap, type MachineSnap, type ProviderSnap } from "../src/format.js";
-import { localGet } from "../src/local.js";
+import { renderStatus, type MachineSnap, type ProviderSnap } from "../src/format.js";
+import { localGet, readLocalLanes } from "../src/local.js";
 import { LOCAL_APP_URL } from "../src/target.js";
 
 const base = (process.env.ACT_URL ?? LOCAL_APP_URL).replace(/\/$/, "");
@@ -14,17 +11,14 @@ if (!health) {
   process.exit(0);
 }
 
-const [lanesBody, machinesBody, providersBody] = await Promise.all([
-  localGet(base, "/api/lanes?limit=30", 2500),
+const [lanes, machinesBody, providersBody] = await Promise.all([
+  readLocalLanes(base, 2500),
   localGet(base, "/api/network/machines", 2500),
   localGet(base, "/api/providers?refresh=none", 2500),
 ]);
 
 const notes: string[] = [];
-const lanes = lanesBody && typeof lanesBody === "object" && Array.isArray((lanesBody as { lanes?: unknown }).lanes)
-  ? (lanesBody as { lanes: LaneSnap[] }).lanes
-  : [];
-if (!lanesBody) notes.push("Chats: the lanes read failed.");
+if (lanes === null) notes.push("Chats: the lanes read failed.");
 
 const machines = machinesBody && typeof machinesBody === "object" && Array.isArray((machinesBody as { machines?: unknown }).machines)
   ? (machinesBody as { machines: MachineSnap[] }).machines
@@ -36,4 +30,4 @@ const providers = providersBody && typeof providersBody === "object" && Array.is
   : [];
 if (!providersBody) notes.push("Quotas: GET /api/providers failed.");
 
-console.log(renderStatus({ app: base, lanes, machines, providers, notes }));
+console.log(renderStatus({ app: base, lanes: lanes ?? [], machines, providers, notes }));

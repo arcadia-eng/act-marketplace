@@ -1,8 +1,3 @@
-// The Monitor watcher: one line when an Act chat settles, asks or needs a
-// person, nothing while it works. The fleet and run steps turn a snapshot plus the
-// previous read's marks into a batch's lines, never one event twice across a
-// cursor. A page cut at the lanes limit is not the batch.
-
 export interface SseEvent { data: string }
 
 /** Consume complete SSE events (separated by a blank line). `rest` is the tail. */
@@ -116,7 +111,6 @@ export function sentencesWithin(text: string, max: number): string {
 }
 
 export interface ReplyGist {
-  /** The reply's first line. */
   first: string;
   /** Its closing paragraph; the same text as `first` for a reply of one paragraph. */
   closing: string;
@@ -230,7 +224,6 @@ export function watchLine(threadId: string, lane: LaneSnap | null, x: WatchExtra
   return watchEvent(threadId, lane, x)?.line ?? null;
 }
 
-/** A chat as the fleet step keeps it: a lane plus what hides inside its state. */
 export interface FleetRow extends LaneSnap {
   threadId: string;
   runsAsking?: number;
@@ -241,7 +234,6 @@ export interface FleetRow extends LaneSnap {
 /** A chat that waits for its plan's reset and goes on by itself: told once, then watched, never a reason to exit. */
 export const rowWaitsForPlan = (row: LaneSnap): boolean => row.state === "parked" && !row.live;
 
-/** A chat blocked on a person: its own question, or a workflow run of it asking. */
 export const rowWaitsOnPerson = (row: FleetRow): boolean => row.state === "needs_input" || (row.runsAsking ?? 0) > 0;
 
 /** A chat the batch still waits on: in flight, or blocked on a person (not settled). */
@@ -288,7 +280,6 @@ export interface FleetStep {
   lines: string[];
   /** The same lines with the chat and what each says. */
   events: WatchEvent[];
-  /** Every chat this read matched (the next read's `before`). */
   marks: Map<string, string>;
   /** Chats the batch still waits on (in flight or blocked on a person). */
   open: number;
@@ -487,7 +478,6 @@ export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], c
   return out;
 }
 
-/** A workflow run as the watcher keeps it (scripts/watch.ts narrows the server's JSON). */
 export interface RunSnap {
   runId: string;
   name: string;
@@ -644,7 +634,6 @@ export function followsLabel(f: Follows): string {
   return parts.length ? `${parts.join(", ")}${f.machines ? ` on ${f.machines === "*" ? "every machine" : f.machines}` : ""}` : "nothing";
 }
 
-/** Skip a line the previous arm already printed. */
 export function unseen(cursor: string | null, line: string): boolean {
   return cursor !== line;
 }
