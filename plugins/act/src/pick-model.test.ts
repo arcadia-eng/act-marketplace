@@ -1,3 +1,4 @@
+// test-reason: wall RFC 2104 (the Claude Code CLI sends its session proof and refuses an answer that does not verify)
 import { describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
