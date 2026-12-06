@@ -1,0 +1,27 @@
+import { describe, expect, test } from "bun:test";
+import { checkListingDiff, checkServerBump, scanSecrets } from "./check-repo";
+
+describe("scanSecrets", () => {
+  test("flags credential patterns and ignores test files", () => {
+    const fakeToken = ["ACT_MCP_TOKEN", "abcdef1234567890abcdef"].join("=");
+    expect(scanSecrets([{ path: "docs/a.md", content: fakeToken }]).length).toBe(1);
+    expect(scanSecrets([{ path: "docs/a.test.ts", content: fakeToken }])).toEqual([]);
+    expect(scanSecrets([{ path: "AGENTS.md", content: "Never paste ACT_MCP_TOKEN." }])).toEqual([]);
+  });
+});
+
+describe("PR diff rules", () => {
+  test("rejects changing more than one listing in a single diff", () => {
+    const before = JSON.stringify({ listings: [{ id: "a", version: "1.0.0" }, { id: "b", version: "1.0.0" }] });
+    const oneChanged = JSON.stringify({ listings: [{ id: "a", version: "1.0.1" }, { id: "b", version: "1.0.0" }] });
+    const twoChanged = JSON.stringify({ listings: [{ id: "a", version: "1.0.1" }, { id: "b", version: "1.0.1" }] });
+    expect(checkListingDiff(before, oneChanged)).toEqual([]);
+    expect(checkListingDiff(before, twoChanged).length).toBe(1);
+  });
+
+  test("requires package version bump when servers/act-mcp/src changes", () => {
+    expect(checkServerBump(["servers/act-mcp/src/tools.ts"], "2.0.0", "2.0.0").length).toBe(1);
+    expect(checkServerBump(["servers/act-mcp/src/tools.ts"], "2.0.0", "2.0.1")).toEqual([]);
+    expect(checkServerBump(["servers/act-mcp/src/tools.test.ts"], "2.0.0", "2.0.0")).toEqual([]);
+  });
+});

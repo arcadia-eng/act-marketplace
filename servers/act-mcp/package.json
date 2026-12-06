@@ -15,9 +15,7 @@
   },
   "files": [
     "src",
-    "README.md",
-    "LICENSE",
-    "docs"
+    "LICENSE"
   ],
   "scripts": {
     "start": "bun src/main.ts",

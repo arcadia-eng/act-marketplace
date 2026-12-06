@@ -19,7 +19,6 @@ export interface Feed {
   }[];
 }
 
-/** `new URL` semantics (not just a pattern): must parse, must be https. */
 function httpsUrl(v: string): string | null {
   try {
     return new URL(v).protocol === "https:" ? null : "must be an https URL";
@@ -30,7 +29,24 @@ function httpsUrl(v: string): string | null {
 
 const readJson = (path: string): unknown => JSON.parse(readFileSync(join(root, path), "utf8"));
 
-/** A listing under connectors/: its folder's plugin.json and mcp.json agree with it. */
+function iconProblems(l: Feed["listings"][number], field: "icon" | "iconDark", value: string): string[] {
+  const where = `listing ${l.id}`;
+  const tag = `${l.id}-v${l.version}`;
+  const marker = `@${tag}/assets/`;
+  const idx = value.indexOf(marker);
+  if (idx < 0) {
+    return [`${where}: ${field} must be pinned to @${tag}/assets/`];
+  }
+  const rel = value.slice(idx + marker.length);
+  if (!rel || rel.includes("..") || rel.startsWith("/")) {
+    return [`${where}: ${field} has invalid asset path "${rel}"`];
+  }
+  if (!existsSync(join(root, "assets", rel))) {
+    return [`${where}: ${field} references missing asset assets/${rel}`];
+  }
+  return [];
+}
+
 function connectorProblems(l: Feed["listings"][number]): string[] {
   const where = `listing ${l.id}`;
   const dir = l.source.path!;
@@ -43,7 +59,6 @@ function connectorProblems(l: Feed["listings"][number]): string[] {
   if (plugin.version !== l.version) errors.push(`version drift: listing ${l.id} ${l.version} != plugin.json ${plugin.version}`);
   if (plugin.license !== "MIT") errors.push(`${where}: plugin.json license must be MIT`);
   if (l.source.ref !== `${l.id}-v${l.version}`) errors.push(`${where}: source.ref ${l.source.ref} != ${l.id}-v${l.version}`);
-  if (!l.icon.includes(`@${l.id}-v${l.version}/`)) errors.push(`${where}: icon must be pinned to ${l.id}-v${l.version}`);
   const servers = Object.values((readJson(`${dir}/mcp.json`) as { mcpServers?: Record<string, { url?: string }> }).mcpServers ?? {});
   const dialed = l.install.filter(t => t.host === "act").map(t => t.url);
   if (servers.length !== 1 || dialed.length !== 1 || servers[0]!.url !== dialed[0])
@@ -51,7 +66,6 @@ function connectorProblems(l: Feed["listings"][number]): string[] {
   return errors;
 }
 
-/** All problems found, empty when the feed is sound. */
 export function validateListings(feed: unknown, pkgVersion: string): string[] {
   const errors: string[] = [];
   const schema = JSON.parse(readFileSync(join(root, "listings.schema.json"), "utf8"));
@@ -73,6 +87,8 @@ export function validateListings(feed: unknown, pkgVersion: string): string[] {
         if (problem) errors.push(`${where}: ${k} ${problem} (got "${v}")`);
       }
     }
+    errors.push(...iconProblems(l, "icon", l.icon));
+    if (l.iconDark !== undefined) errors.push(...iconProblems(l, "iconDark", l.iconDark));
     for (const [i, t] of l.install.entries()) {
       if (t.transport === "http") {
         if (t.url === undefined) errors.push(`${where}: install[${i}] (http) needs a url`);
@@ -96,8 +112,6 @@ export function validateListings(feed: unknown, pkgVersion: string): string[] {
     errors.push("the act-mcp listing is missing");
     return errors;
   }
-  // One version source: the server's package version drives the listing
-  // version and the immutable source ref tag (act-mcp-vX.Y.Z).
   if (mcp.version !== pkgVersion) errors.push(`version drift: listing ${mcp.version} != package ${pkgVersion}`);
   if (mcp.source.type === "github" && mcp.source.ref !== `act-mcp-v${pkgVersion}`)
     errors.push(`source.ref ${mcp.source.ref} != act-mcp-v${pkgVersion}`);

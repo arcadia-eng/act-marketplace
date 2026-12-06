@@ -1,9 +1,3 @@
-// The feed gate as a test: listings.json validates against the schema,
-// ids are unique, the act-mcp listing tracks the package version, a
-// connector tracks its folder, and the schema/validator reject the shapes a
-// pattern alone would miss: transport without its required field, bare
-// `https://`, non-https icons, unknown enums, an act target that could
-// run a command or choose its own client.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,7 +8,6 @@ const root = dirname(fileURLToPath(import.meta.url));
 const feed = JSON.parse(readFileSync(join(root, "listings.json"), "utf8"));
 const pkg = JSON.parse(readFileSync(join(root, "servers/act-mcp/package.json"), "utf8")) as { version: string };
 
-/** The real feed with one mutation applied to one listing (act-mcp unless named). */
 function mutated(mutate: (listing: Record<string, unknown>) => void, id = "act-mcp"): unknown {
   const clone = structuredClone(feed) as { listings: Record<string, unknown>[] };
   mutate(clone.listings.find(l => l.id === id)!);
@@ -68,6 +61,17 @@ describe("feed gate rejects malformed listings", () => {
   test("a non-https icon fails (ftp)", () => {
     const bad = mutated(mcp => { mcp.icon = "ftp://example.com/icon.svg"; });
     expect(validateListings(bad, pkg.version).join("\n")).toMatch(/icon/);
+  });
+
+  test("unpinned or missing icon and iconDark assets fail across all listings", () => {
+    const unpinnedMcp = mutated(mcp => { mcp.icon = "https://cdn.jsdelivr.net/gh/arcadia-eng/act-marketplace@main/assets/act-mcp.svg"; });
+    expect(validateListings(unpinnedMcp, pkg.version).join("\n")).toMatch(/must be pinned/);
+
+    const missingAsset = mutated(mcp => { mcp.icon = `https://cdn.jsdelivr.net/gh/arcadia-eng/act-marketplace@act-mcp-v${pkg.version}/assets/missing.svg`; });
+    expect(validateListings(missingAsset, pkg.version).join("\n")).toMatch(/missing asset/);
+
+    const badDark = mutated(l => { l.iconDark = "https://cdn.jsdelivr.net/gh/arcadia-eng/act-marketplace@main/assets/gmail.svg"; }, "gmail");
+    expect(validateListings(badDark, pkg.version).join("\n")).toMatch(/iconDark.*must be pinned/);
   });
 
   test("unknown transport and kind enums fail", () => {

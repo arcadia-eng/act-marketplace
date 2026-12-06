@@ -14,7 +14,8 @@
   "scripts": {
     "validate": "bun scripts/validate-listings.ts",
     "test": "bun test",
-    "typecheck": "bun run --filter '@arcadia/act-mcp' typecheck"
+    "typecheck": "bun run --filter '@arcadia/act-mcp' typecheck",
+    "check-repo": "bun scripts/check-repo.ts"
   },
   "devDependencies": {
     "ajv": "^8.17.1"

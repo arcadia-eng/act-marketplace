@@ -1,4 +1,4 @@
-import { CLIENT_HEADER, localFetch, localGet } from "../local.js";
+import { CLIENT_HEADER, localFetch, localGet, probeApp } from "../local.js";
 import { deadlineLine, runDeadline, runStep, rowSettledOnOwnWork, rowWaitsForPlan, takeSseEvents, unseen, watchLine, type RunSnap } from "../watch.js";
 import { base, cursorPath, deadline, emit, machineFlag, resolveTargets, runId, threadId } from "./cli.js";
 import { loadPersisted, readCursor, savePersisted, writeCursor } from "./state.js";
@@ -76,7 +76,12 @@ export async function watchThread(): Promise<never> {
     writeCursor(cursorPath, l);
     return true;
   };
-  const first = laneOf(await localGet(base, `/api/lanes?ids=${encodeURIComponent(thread)}`, READ_SLACK_MS), thread);
+  const lanesBody = await localGet(base, `/api/lanes?ids=${encodeURIComponent(thread)}`, READ_SLACK_MS);
+  if (lanesBody === null && !(await probeApp(base, READ_SLACK_MS))) {
+    console.error("use_bridged: local Act is not answering; use the bridged route instead.");
+    process.exit(2);
+  }
+  const first = laneOf(lanesBody, thread);
   if (first && (rowWaitsForPlan(first) || rowSettledOnOwnWork(first))) emitUnseen(watchLine(thread, first));
   else if (emitUnseen(watchLine(thread, first))) process.exit(0);
   const ctrl = new AbortController();

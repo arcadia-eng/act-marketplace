@@ -7,7 +7,7 @@ import { LOCAL_APP_URL } from "../src/target.js";
 const base = (process.env.ACT_URL ?? LOCAL_APP_URL).replace(/\/$/, "");
 const health = await localGet(base, "/api/health", 1500);
 if (!health) {
-  console.log(`Local Act is not answering at ${base}. Use the act MCP tools (act_status, act_machines, act_usage) for the remote account.`);
+  console.log(`Local Act is not answering at ${base}. Use the act MCP tools (act_status, act_machines, act_usage, act_fleet) for the remote account.`);
   process.exit(0);
 }
 

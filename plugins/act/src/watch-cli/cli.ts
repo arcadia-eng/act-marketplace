@@ -31,7 +31,6 @@ export const machineFlag = flag(argv, "--machine");
 export const machinesFlag = flag(argv, "--machines");
 export const lanePrefixes = flags(argv, "--lane-prefix");
 export const lanePrefix = follow ? null : lanePrefixes[0] ?? null;
-const until = flag(argv, "--until");
 export const base = (flag(argv, "--url") ?? process.env.ACT_URL ?? "http://127.0.0.1:8789").replace(/\/$/, "");
 export const cursorPath = flag(argv, "--cursor");
 export const followFile = cursorPath ?? join(pluginDataDir(), "follow.json");
@@ -49,7 +48,6 @@ export const fleetish = !follow && (fleet || machinesFlag !== null || (machineFl
 const selectors = [threadId, runId, fleetish ? "fleet" : null, follow ? "follow" : null].filter(s => s !== null);
 if (selectors.length === 0) usage("one of --thread, the fleet (--fleet, --machine, --machines), --run or --follow is required");
 if (selectors.length > 1) usage("pass one selector: --thread, the fleet, --run, or --follow");
-if (until !== null && until !== "all-settled") usage("--until all-settled is the only exit mode");
 if (lanePrefix !== null && !fleetish) usage("--lane-prefix goes with the fleet (--fleet, --machine, --machines) or --follow");
 if (machineFlag !== null && machinesFlag !== null) usage("pass --machine <name> or --machines <list>, not both");
 if (runId !== null && machinesFlag !== null) usage("a workflow run lives on one machine: pass --machine <name>, not --machines");

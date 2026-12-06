@@ -16,3 +16,6 @@ jobs:
       - run: bun run validate
       - run: bun test
       - run: bun run --filter '@arcadia/act-mcp' typecheck
+      - run: bun run check-repo
+      - if: github.event_name == 'pull_request'
+        run: bun scripts/check-repo.ts --pr-diff ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }}

@@ -5,37 +5,22 @@ argument-hint: "[--model id] [--effort level] [--machine name] [--lane key] [--e
 
 Hand this to Act: $ARGUMENTS
 
-## Flags
+Parse and validate flags + local app availability first:
 
-Parse these out of the arguments and remove them from the brief.
+```bash
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/bun.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/delegate-parse.ts" $ARGUMENTS
+```
 
-| Flag | Effect |
-|---|---|
-| `--model <id>` | `act_delegate` `model`. Omit when the user did not name one. |
-| `--effort <level>` | `act_delegate` `effort`. Omit when they did not name one. |
-| `--machine <name>` | Run on that machine (`act_machines` lists names). Omit for this machine. |
-| `--lane <key>` | Lane key. Without it, a short slug from the brief. |
-| `--ephemeral` | Throwaway chat, archived when it finishes. |
-| `--background` | Bridged route, but do not wait on the agent row. |
-| `--direct` | No agent row. You call `act_delegate` here and arm Monitor. |
+If it exits 2, report its error and stop. Otherwise follow `mode` in its JSON output:
 
-`--background` and `--direct` together are a mistake: say so and stop.
+## Bridged route (`mode: "bridged"`)
 
-If no brief text remains, ask what Act should do and stop.
+1. Call `Agent` with `subagent_type: "act:worker"` passing `brief` and non-null `controls`.
+2. Wait for the agent unless `background: true`, and return its message verbatim.
+3. Do not arm `Monitor` on this route.
 
-The workspace is the current directory, passed as `workspace`, unless the user named another path.
+## Direct route (`mode: "direct"` and `monitorAllowed: true`)
 
-## Bridged route (the default)
-
-1. Call `Agent` with `subagent_type: "act:worker"`.
-2. The prompt is the brief plus one line of the controls you parsed, for example `model "fixture-hello", machine "vps", lane "export"`.
-3. Wait for the agent unless `--background` is set. Its final message is the result. Return it verbatim.
-4. Do not arm Monitor on this route. The agent finishing is the notification.
-
-## Direct route (`--direct`)
-
-1. Call `act_delegate` with the brief and the controls. Do not wait inside a poll loop.
-2. Arm `Monitor` with command `sh "${CLAUDE_PLUGIN_ROOT}/scripts/bun.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/watch.ts" --thread <threadId>`, `timeout_ms` 1740000, `persistent` false, and a description that names the thread id. That exits on its own when the chat settles or needs input, and just before 30 minutes if it is still working (arm it again then).
-3. Report the thread id and the lane. Do not call `act_check` in a loop.
-
-The watcher only sees the local app. If this session is on the hosted MCP and the local app is down, do not arm it: use the bridged route instead.
+1. Call `act_delegate` with `brief` and `controls`.
+2. Arm `Monitor` with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/bun.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/watch.ts" --thread <threadId>`, `timeout_ms: 1740000`, `persistent: false`, and a description naming `threadId`.
+3. Report `threadId` and `lane`. Do not loop `act_check`.
