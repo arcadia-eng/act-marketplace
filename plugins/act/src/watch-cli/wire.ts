@@ -1,4 +1,4 @@
-import { CLIENT_HEADER, HOLD_HEADER, sessionHeaders } from "../local.js";
+import { CLIENT_HEADER, HOLD_HEADER, localFetch } from "../local.js";
 import type { FleetRow, LaneSnap, RunSnap } from "../watch.js";
 
 export const WAIT_S = 55;
@@ -107,11 +107,10 @@ export async function read(api: string, path: string, o: { waitS?: number; signa
   const abortWith = () => ctrl.abort();
   o.signal?.addEventListener("abort", abortWith, { once: true });
   try {
-    const res = await fetch(`${api}${path}`, {
+    const res = await localFetch(`${api}${path}`, {
       headers: {
         [CLIENT_HEADER]: "mcp",
         accept: "application/json",
-        ...sessionHeaders(api),
         ...(waitS > 0 ? { [HOLD_HEADER]: String(waitS) } : {}),
       },
       signal: ctrl.signal,

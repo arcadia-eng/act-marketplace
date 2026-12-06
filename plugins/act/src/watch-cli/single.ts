@@ -1,4 +1,4 @@
-import { CLIENT_HEADER, localGet, sessionHeaders } from "../local.js";
+import { CLIENT_HEADER, localFetch, localGet } from "../local.js";
 import { deadlineLine, runDeadline, runStep, rowSettledOnOwnWork, rowWaitsForPlan, takeSseEvents, unseen, watchLine, type RunSnap } from "../watch.js";
 import { base, cursorPath, deadline, emit, machineFlag, resolveTargets, runId, threadId } from "./cli.js";
 import { loadPersisted, readCursor, savePersisted, writeCursor } from "./state.js";
@@ -82,8 +82,8 @@ export async function watchThread(): Promise<never> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), Math.max(0, deadline - Date.now()));
   try {
-    const res = await fetch(`${base}/api/threads/${encodeURIComponent(thread)}/stream`, {
-      headers: { [CLIENT_HEADER]: "mcp", accept: "text/event-stream", ...sessionHeaders(base) },
+    const res = await localFetch(`${base}/api/threads/${encodeURIComponent(thread)}/stream`, {
+      headers: { [CLIENT_HEADER]: "mcp", accept: "text/event-stream" },
       signal: ctrl.signal,
     });
     if (!res.ok || !res.body) {
