@@ -64,6 +64,20 @@ export function checkServerBump(changedFiles: readonly string[], beforeVersion: 
   return [];
 }
 
+export function checkPublicOneLine(label: "release notes" | "tag message", raw: string): string[] {
+  const trimmed = raw.replace(/\r?\n$/, "");
+  if (trimmed.trim().length === 0) {
+    return [`${label} must be a non-empty single line`];
+  }
+  if (/[\r\n]/.test(trimmed)) {
+    return [`${label} must be a single line (no line breaks)`];
+  }
+  if ([...trimmed].length > 72) {
+    return [`${label} exceeds 72 characters (${[...trimmed].length})`];
+  }
+  return [];
+}
+
 function git(args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" });
 }
@@ -75,6 +89,25 @@ if (import.meta.main) {
     .filter(p => existsSync(join(root, p)) && !p.endsWith(".ico") && !p.endsWith(".png") && !p.endsWith(".jpg"))
     .map(p => ({ path: p, content: readFileSync(join(root, p), "utf8") }));
   const errors = scanSecrets(files);
+
+  const notesIdx = argv.indexOf("--release-notes");
+  if (notesIdx >= 0) {
+    const text = argv[notesIdx + 1];
+    if (text === undefined) {
+      console.error("Usage: bun scripts/check-repo.ts --release-notes <text>");
+      process.exit(2);
+    }
+    errors.push(...checkPublicOneLine("release notes", text));
+  }
+  const tagIdx = argv.indexOf("--tag-message");
+  if (tagIdx >= 0) {
+    const text = argv[tagIdx + 1];
+    if (text === undefined) {
+      console.error("Usage: bun scripts/check-repo.ts --tag-message <text>");
+      process.exit(2);
+    }
+    errors.push(...checkPublicOneLine("tag message", text));
+  }
 
   const prIdx = argv.indexOf("--pr-diff");
   if (prIdx >= 0) {

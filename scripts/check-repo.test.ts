@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkListingDiff, checkServerBump, scanSecrets } from "./check-repo";
+import { checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets } from "./check-repo";
 
 describe("scanSecrets", () => {
   test("flags credential patterns and ignores test files", () => {
@@ -23,5 +23,22 @@ describe("PR diff rules", () => {
     expect(checkServerBump(["servers/act-mcp/src/tools.ts"], "2.0.0", "2.0.0").length).toBe(1);
     expect(checkServerBump(["servers/act-mcp/src/tools.ts"], "2.0.0", "2.0.1")).toEqual([]);
     expect(checkServerBump(["servers/act-mcp/src/tools.test.ts"], "2.0.0", "2.0.0")).toEqual([]);
+  });
+});
+
+describe("public release and tag message rules", () => {
+  test("accepts one line up to 72 characters for release notes and tag messages", () => {
+    expect(checkPublicOneLine("release notes", "Boat plugin 1.0.0")).toEqual([]);
+    expect(checkPublicOneLine("release notes", "Boat plugin 1.0.0\n")).toEqual([]);
+    expect(checkPublicOneLine("tag message", "a".repeat(72))).toEqual([]);
+  });
+
+  test("rejects empty, multiline, or over-72-character release notes and tag messages", () => {
+    expect(checkPublicOneLine("release notes", "").length).toBe(1);
+    expect(checkPublicOneLine("release notes", "   ").length).toBe(1);
+    expect(checkPublicOneLine("release notes", "Line one\nLine two").length).toBe(1);
+    expect(checkPublicOneLine("release notes", "a".repeat(73)).length).toBe(1);
+    expect(checkPublicOneLine("tag message", "Line one\nLine two").length).toBe(1);
+    expect(checkPublicOneLine("tag message", "a".repeat(73)).length).toBe(1);
   });
 });

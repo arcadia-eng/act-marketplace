@@ -1,0 +1,15 @@
+{
+  "name": "boat-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun --no-env-file src/index.ts",
+    "build": "bun build --compile --define BOAT_MCP_ALLOW_TEST_BASE_URL=false --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/index.ts --outfile dist/boat-mcp",
+    "test": "bun test --no-env-file"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "6.0.3"
+  }
+}

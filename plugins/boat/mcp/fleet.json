@@ -1,0 +1,6 @@
+{
+  "name": "Boat",
+  "transport": "stdio",
+  "command": "/opt/arcadia/boat/1.0.0/boat-mcp",
+  "args": []
+}
