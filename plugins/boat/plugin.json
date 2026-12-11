@@ -1,0 +1,15 @@
+{
+  "name": "boat",
+  "version": "1.0.0",
+  "displayName": "Boat",
+  "description": "Manage Boat sandboxes and request Act workers.",
+  "license": "MIT",
+  "author": "Arcadia",
+  "enabledByDefault": false,
+  "skills": [
+    "skills/boat"
+  ],
+  "mcpServers": [
+    "mcp/fleet.json"
+  ]
+}
