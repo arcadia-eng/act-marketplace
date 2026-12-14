@@ -144,7 +144,7 @@
         "type": "github",
         "repo": "arcadia-eng/act-marketplace",
         "path": "plugins/boat",
-        "ref": "boat-v1.0.0"
+        "ref": "8232ba165a02b6bd718d3f344833a4c95142581f"
       },
       "availability": "preview",
       "capabilities": {

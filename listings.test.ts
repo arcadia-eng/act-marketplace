@@ -19,6 +19,13 @@ describe("listings feed", () => {
     expect(validateListings(feed, pkg.version)).toEqual([]);
   });
 
+  test("a github plugin listing with a mutable tag ref fails", () => {
+    const tagged = mutated(l => {
+      (l.source as Record<string, unknown>).ref = "boat-v1.0.0";
+    }, "boat");
+    expect(validateListings(tagged, pkg.version).join("\n")).toMatch(/40-char commit SHA/);
+  });
+
   test("the act-mcp listing is a general connector with per-host install targets", () => {
     const mcp = (feed as { listings: { id: string; kind: string; install: { host: string; transport: string; url: string }[] }[] })
       .listings.find(l => l.id === "act-mcp")!;

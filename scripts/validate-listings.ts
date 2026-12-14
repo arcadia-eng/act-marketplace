@@ -10,6 +10,7 @@ export interface Feed {
   schemaVersion: number;
   listings: {
     id: string;
+    kind: string;
     version: string;
     homepage: string;
     icon: string;
@@ -106,6 +107,9 @@ export function validateListings(feed: unknown, pkgVersion: string): string[] {
       }
     }
     if (l.source.type === "github" && l.source.path?.startsWith("connectors/")) errors.push(...connectorProblems(l));
+    if (l.kind === "plugin" && l.source.type === "github" && !/^[0-9a-f]{40}$/.test(l.source.ref ?? "")) {
+      errors.push(`${where}: source.ref must be an immutable 40-char commit SHA (got "${l.source.ref ?? ""}")`);
+    }
   }
   const mcp = typed.listings.find(l => l.id === "act-mcp");
   if (!mcp) {
