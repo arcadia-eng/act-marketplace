@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets } from "./check-repo";
+import { checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets, scanSuppressions } from "./check-repo";
 
 describe("scanSecrets", () => {
   test("flags credential patterns and ignores test files", () => {
@@ -7,6 +7,21 @@ describe("scanSecrets", () => {
     expect(scanSecrets([{ path: "docs/a.md", content: fakeToken }]).length).toBe(1);
     expect(scanSecrets([{ path: "docs/a.test.ts", content: fakeToken }])).toEqual([]);
     expect(scanSecrets([{ path: "AGENTS.md", content: "Never paste ACT_MCP_TOKEN." }])).toEqual([]);
+  });
+});
+
+describe("scanSuppressions", () => {
+  test("flags type and lint suppressions in TypeScript files and ignores markdown", () => {
+    const samples = [
+      ["@" + "ts-ignore", "const a = 1;"].join("\n"),
+      ["@" + "ts-expect-error", "const b = 1;"].join("\n"),
+      ["// " + "eslint-" + "disable-next-line"].join(""),
+      ["const x = y " + "as " + "any;"].join(""),
+    ];
+    for (const content of samples) {
+      expect(scanSuppressions([{ path: "src/a.ts", content }]).length).toBe(1);
+    }
+    expect(scanSuppressions([{ path: "AGENTS.md", content: "@" + "ts-ignore" }])).toEqual([]);
   });
 });
 

@@ -13,6 +13,30 @@ const SECRET_PATTERNS: { name: string; re: RegExp }[] = [
   { name: "API key prefix", re: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b/ },
 ];
 
+const SUPPRESSION_PATTERNS: { name: string; re: RegExp }[] = [
+  { name: "@" + "ts-ignore", re: new RegExp("@" + "ts-ignore\\b") },
+  { name: "@" + "ts-expect-error", re: new RegExp("@" + "ts-expect-error\\b") },
+  { name: "eslint-" + "disable", re: new RegExp("eslint-" + "disable\\b") },
+  { name: "as " + "any", re: new RegExp("\\bas\\s+" + "any\\b") },
+];
+
+export function scanSuppressions(files: { path: string; content: string }[]): string[] {
+  const findings: string[] = [];
+  for (const file of files) {
+    if (!/\.(?:ts|tsx)$/.test(file.path)) continue;
+    const lines = file.content.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      for (const p of SUPPRESSION_PATTERNS) {
+        if (p.re.test(line)) {
+          findings.push(`${file.path}:${i + 1}: banned suppression ${p.name}`);
+        }
+      }
+    }
+  }
+  return findings;
+}
+
 export function scanSecrets(files: { path: string; content: string }[]): string[] {
   const findings: string[] = [];
   for (const file of files) {
@@ -88,7 +112,7 @@ if (import.meta.main) {
   const files = tracked
     .filter(p => existsSync(join(root, p)) && !p.endsWith(".ico") && !p.endsWith(".png") && !p.endsWith(".jpg"))
     .map(p => ({ path: p, content: readFileSync(join(root, p), "utf8") }));
-  const errors = scanSecrets(files);
+  const errors = [...scanSecrets(files), ...scanSuppressions(files)];
 
   const notesIdx = argv.indexOf("--release-notes");
   if (notesIdx >= 0) {

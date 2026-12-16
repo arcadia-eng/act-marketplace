@@ -57,7 +57,7 @@ describe("mcp transport", () => {
     const { app } = setup({});
     const init = await rpcJson(app, "initialize", INIT);
     expect((init.json as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe("act");
-    expect((init.json as { result: { serverInfo: { version: string } } }).result.serverInfo.version).toBe("2.0.0");
+    expect((init.json as { result: { serverInfo: { version: string } } }).result.serverInfo.version).toBe("2.0.1");
     const list = await rpcJson(app, "tools/list", {});
     const names = ((list.json as { result: { tools: { name: string }[] } }).result.tools).map(t => t.name).sort();
     expect(names).toEqual([
@@ -597,14 +597,6 @@ describe("act_check payload", () => {
     expect(JSON.stringify(full.parsed)).toContain("BODYBODY");
   });
 
-  test("sinceSeq aliases afterSeq", async () => {
-    const entries = [1, 2, 3].map(seq => ({ id: `e${seq}`, thread_id: "t1", seq, kind: "user", payload: { text: `m${seq}` }, created_at: seq }));
-    const { app } = setup({ "GET /api/threads/t1": { json: detailFor(entries) } });
-    const a = await tool(app, "act_check", { threadId: "t1", afterSeq: 2 });
-    const b = await tool(app, "act_check", { threadId: "t1", sinceSeq: 2 });
-    expect((a.parsed.entries as { seq: number }[]).map(e => e.seq)).toEqual([3]);
-    expect((b.parsed.entries as { seq: number }[]).map(e => e.seq)).toEqual([3]);
-  });
 });
 
 describe("statusLine", () => {

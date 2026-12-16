@@ -464,15 +464,14 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     {
       threadId: z.string().describe("From act_delegate (its threadId) or act_list."),
       tail: z.number().int().min(1).max(50).optional().describe("Entries to return, default 12. Older entries: pass beforeSeq. Ignored with summaryOnly."),
-      afterSeq: z.number().int().min(0).optional().describe("Cursor: return only entries after this seq (the lastSeq of a previous check). Alias: sinceSeq."),
-      sinceSeq: z.number().int().min(0).optional().describe("Alias for afterSeq."),
+      afterSeq: z.number().int().min(0).optional().describe("Cursor: return only entries after this seq (the lastSeq of a previous check)."),
       beforeSeq: z.number().int().min(0).optional().describe("Return only entries before this seq (paging back). Combine with tail. Ignored with summaryOnly."),
       summaryOnly: z.boolean().optional().describe("Skip entry bodies: status snapshot only (live, statusLine, todos, pending question, last tool names, counts). Cheaper than a tailed check. Paging params are ignored; take lastSeq to a tailed check for bodies."),
       includeResults: z.boolean().optional().describe("Set false to drop tool result bodies from entries (calls stay). Default true."),
     },
-    ({ threadId, tail, afterSeq, sinceSeq, beforeSeq, summaryOnly, includeResults }) => call(async () => {
+    ({ threadId, tail, afterSeq, beforeSeq, summaryOnly, includeResults }) => call(async () => {
       const d = await client.getThread(threadId);
-      const after = afterSeq ?? sinceSeq;
+      const after = afterSeq;
       const statusLine = buildStatusLine(d);
       const lastSeq = d.entries.length ? d.entries[d.entries.length - 1]!.seq : 0;
       if (summaryOnly) {

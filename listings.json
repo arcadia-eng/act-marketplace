@@ -5,7 +5,7 @@
       "id": "act-mcp",
       "kind": "connector",
       "name": "Act MCP",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "Drive Act from any MCP host: spawn, steer, monitor and stop real Act sessions over Streamable HTTP with OAuth 2.1.",
       "author": {
         "name": "Arcadia"
@@ -17,7 +17,7 @@
         "url": "https://github.com/arcadia-eng/act-marketplace",
         "directory": "servers/act-mcp"
       },
-      "icon": "https://cdn.jsdelivr.net/gh/arcadia-eng/act-marketplace@act-mcp-v2.0.0/assets/act-mcp.svg",
+      "icon": "https://cdn.jsdelivr.net/gh/arcadia-eng/act-marketplace@act-mcp-v2.0.1/assets/act-mcp.svg",
       "act": ">=0.1.0",
       "publisher": {
         "name": "Arcadia",
@@ -27,7 +27,7 @@
         "type": "github",
         "repo": "arcadia-eng/act-marketplace",
         "path": "servers/act-mcp",
-        "ref": "act-mcp-v2.0.0"
+        "ref": "act-mcp-v2.0.1"
       },
       "install": [
         {
