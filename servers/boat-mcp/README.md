@@ -1,16 +1,10 @@
 # Boat MCP
 
-Boat MCP is a local stdio server for Boat sandbox reads, worker lifecycle, and disposable CI.
-
-The controller runs on macOS and Linux. The Act connector expects the executable at `/opt/arcadia/boat/1.0.0/boat-mcp`.
+Act runs this stdio server on macOS and Linux at `/opt/arcadia/boat/1.0.0/boat-mcp`. Initialize MCP before calling tools. Send one UTF-8 JSON-RPC message per line.
 
 ## Build and test
 
-Use Bun 1.4 or later. Run `bun install` and `bun run build` to write `dist/boat-mcp`. Run `bunx tsc --noEmit` and `bun test` after the build. The tests use OpenSSL to make a local TLS certificate. They do not need a Boat account or key.
-
-From the `act-marketplace` repository root, run `bun run validate && bun test && bun run typecheck && bun run check-repo`.
-
-Run the executable directly from the MCP client. The server uses one UTF-8 JSON-RPC message per line. Complete the MCP initialization handshake before calling a tool.
+In `servers/boat-mcp`, use Bun 1.4 or later. Run `bun install` and `bun run build` to create `dist/boat-mcp`. Run `bunx tsc --noEmit` and `bun test`. Tests use OpenSSL for local TLS and need no Boat key.
 
 ## Configure the connection
 
@@ -30,22 +24,24 @@ Restrict the upstream key to the required actions and resources. Keep mutation t
 
 Use each page cursor with the same tool and binding. Cursors expire after 15 minutes or when the server restarts.
 
-## Operate a sandbox
+## Creation and retries
 
-Reuse the same `requestId` and arguments for uncertain worker or CI creation. The journal stores the UUID key and body hash before the server sends the request. It also stores the receipt. An unresolved request outside the safe retry window requires a person to reconcile inventory at Boat before requesting another creation. Do not delete the journal to retry a creation. The server refuses to open a journal directory, database, or SQLite sidecar with group or other permissions.
+Keep the journal private across restarts. The server rejects group or public access to the directory, database or SQLite sidecars. It records the idempotency key and body hash before sending a request, then saves the receipt.
 
-Worker creation and stop refuse zero data retention or account settings that turn off snapshots. If Boat creates a worker without snapshots, `worker_not_resumable` returns its sandbox ID. Delete that sandbox in Boat to avoid compute charges. A retry with the same request ID returns the same error without creating another sandbox.
+If creation times out, reuse the same `requestId` and arguments. After the retry window expires, check Boat inventory with the operator before creating another sandbox. Never delete the journal to retry.
 
-Stop and resume require Boat to confirm that automatic disk snapshots are enabled. A normal stop saves private disk state. Resume restarts the same enrolled VM with the same Act machine ID. Do not enroll it again. Use `get_sandbox` to check state.
+## Workers
 
-Do not save snapshots or templates of an enrolled worker disk. Do not fork, share, or export the disk. Exclude `snapshot.write` and `sandbox.fork` from the worker key.
+Creation and stop require account retention that allows snapshots. Stop and resume also require confirmed automatic disk snapshots. If Boat returns `worker_not_resumable`, delete the returned sandbox in Boat to avoid charges. The same request ID returns the same error.
 
-Check the returned auto-stop deadline during long work. Use `extend_worker_ttl` before the worker reaches the deadline. This tool cannot move the deadline earlier.
+Resume the same Act machine without enrolling it again. Never save a snapshot or template of an enrolled disk, fork it, share it or export it. Exclude `snapshot.write` and `sandbox.fork` from the worker key.
 
-## Operate a CI sandbox
+Check the auto-stop deadline with `get_sandbox`. Use `extend_worker_ttl` to move it later, never earlier.
 
-CI starts without account credentials or snapshots. Boat retains a sandbox-local port-hosting token. Native CI requires an eligible paid plan. Do not enroll an Act device from a CI sandbox.
+## Disposable CI
 
-Commands require a CI receipt for the active binding and current Boat metadata that confirms the sandbox is safe for CI. A worker cannot pass this check by changing its label. Commands return status and exit code, not stdout or stderr. If the outcome is unknown, check the sandbox before you retry.
+Native CI requires an eligible paid plan. CI has no account credentials or snapshots. Boat retains a sandbox-local port token. Never enroll an Act device here.
 
-Deletion requires the same checks as a command. Deletion is permanent. A receipt means Boat accepted the request. Check the deletion operation at Boat to verify completion.
+Commands and deletion require a CI receipt for the active binding and current Boat safety flags. A label alone cannot authorize either action. Commands return status and exit code without logs. Check unknown outcomes before retrying.
+
+Deletion is permanent. A receipt confirms acceptance only. Verify completion in Boat.

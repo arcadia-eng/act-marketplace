@@ -1,4 +1,4 @@
-export type SteerParseResult =
+type SteerParseResult =
   | { ok: true; threadId: string; text: string }
   | { ok: false; error: string };
 

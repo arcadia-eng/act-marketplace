@@ -5,9 +5,9 @@ import { join } from "node:path";
 import type { LaneSnap } from "./format.js";
 
 export const CLIENT_HEADER = "x-act-client";
-export const SESSION_HEADER = "x-act-session";
-export const SESSION_PROOF_HEADER = "x-act-session-proof";
-export const SESSION_ANSWER_HEADER = "x-act-session-answer";
+const SESSION_HEADER = "x-act-session";
+const SESSION_PROOF_HEADER = "x-act-session-proof";
+const SESSION_ANSWER_HEADER = "x-act-session-answer";
 export const HOLD_HEADER = "act-hold";
 
 export function machineBase(base: string, ref: string): string {
@@ -47,18 +47,6 @@ function makeSessionProof(secret: string, url: URL, method: string, body: Uint8A
   const nonce = randomBytes(16).toString("base64url");
   const text = `act-session/1\n${url.host.toLowerCase()}\n${method.toUpperCase()}\n${url.pathname + url.search}\n${at}\n${nonce}\n${bodySha256(body)}`;
   return { header: `${at}.${nonce}.${macOf(digest, text)}`, digest, nonce };
-}
-
-export function sessionHeaders(
-  base: string,
-  env: Record<string, string | undefined> = process.env,
-  opts: { method?: string; path?: string; body?: Uint8Array } = {},
-): Record<string, string> {
-  const secret = readLocalSecret(base, env);
-  if (!secret) return {};
-  const url = new URL(opts.path ? `${base.replace(/\/$/, "")}${opts.path}` : base);
-  const proof = makeSessionProof(secret, url, opts.method ?? "GET", opts.body ?? new Uint8Array(0));
-  return { [SESSION_PROOF_HEADER]: proof.header };
 }
 
 export async function localFetch(

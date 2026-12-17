@@ -1,6 +1,5 @@
-export interface SseEvent { data: string }
+interface SseEvent { data: string }
 
-/** Consume complete SSE events (separated by a blank line). `rest` is the tail. */
 export function takeSseEvents(buffer: string): { events: SseEvent[]; rest: string } {
   const events: SseEvent[] = [];
   let rest = buffer;
@@ -26,34 +25,23 @@ export interface LaneSnap {
   question?: string;
   handoff?: boolean;
   lastReply?: string;
-  /** The lane's `lastReply.seq`. */
   replySeq?: number;
-  /** How the last turn ended (the lane's `lastStopReason`); an `incomplete` state's which limit. */
   lastStopReason?: string;
-  /** The lane's `openTodos`: its last turn ended with open todos while nothing of its own ran. */
   openTodos?: { count: number; lastLine: string };
-  /** Its own background commands and watches still running (the lane's `shells`/`watches` rows). */
   shells?: readonly { id?: number | string; command?: string }[];
   watches?: readonly { id?: number | string; title?: string; until?: number }[];
-  /** State parked: the model whose plan it waits for, and the reset (the lane's `parked`). */
   parked?: { until?: number; model?: string };
-  /** The lane's `lastReply.truncated`: `lastReply` is the head and tail excerpt, a read by id has the whole text. */
   replyCut?: boolean;
-  /** The lane's `landed`: its newest turn was the landing notice of a ship it queued (the report stays `lastReply`). */
   landed?: { pr: number; merge?: string; at?: number };
-  /** The lane key and the chat's last activity (the lane's `lane` and `updatedAt`). */
   lane?: string;
   updatedAt?: number;
   asking?: { id: string; question: string; options?: string[]; to?: { kind: string; name: string } };
 }
 
-/** States that still need the watcher to stay open. */
 const OPEN = new Set(["running", "background", "compacting", "restoring"]);
 
-/** Every state a chat moves through on its way to an answer (a fleet adds new and queued). */
 const IN_FLIGHT = new Set(["new", "running", "queued", "background", "compacting", "restoring"]);
 
-/** The states a batch settles into, display order; anything else a lane may one day say is still watched, not told. */
 const SETTLED_ORDER = ["done", "open-todos", "incomplete", "stopped", "quota", "failed", "interrupted"] as const;
 const SETTLED = new Set<string>(SETTLED_ORDER);
 
@@ -71,17 +59,12 @@ const incompleteHow = (stop: string | undefined): string => {
     : `ended (${s})`;
 };
 
-export interface WatchExtras {
-  /** The chat's workflow runs waiting on a person (the lane's `runsAsking`). */
+interface WatchExtras {
   runsAsking?: number;
   askTold?: boolean;
-  /** A crash resume that goes on by itself (the lane's `crashResume`). */
   crashResume?: string;
-  /** When the spent plan resets (the lane error's `resetsAt`). */
   resetsAt?: number;
-  /** The machine the chat lives on, when it is not this one. */
   machine?: string;
-  /** The previous mark carried this reply. */
   replyTold?: boolean;
 }
 
@@ -91,17 +74,14 @@ const errTail = (text?: string, chars = 240) => {
   return t ? `: ${t.slice(0, chars)}` : "";
 };
 
-/** The first line's share of a settle line, and the closing paragraph's (whole sentences). */
-export const GIST_FIRST = 200;
-export const GIST_CLOSING = 600;
+const GIST_FIRST = 200;
+const GIST_CLOSING = 600;
 const OMITTED = /\n…\[\d+ chars omitted\]…\n/;
-/** The convention the orchestrate skill gives work orders: a closing paragraph the lead must answer. */
 const DECISION = /^[*_#>\s]*decision for the lead\s*:\s*(?:\*\*|__)?\s*/i;
 
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 
-/** Whole sentences from the start of `text` within `max` characters; a first sentence longer than that is cut at a word. */
-export function sentencesWithin(text: string, max: number): string {
+function sentencesWithin(text: string, max: number): string {
   const t = flat(text);
   if (t.length <= max) return t;
   const ends = [...t.matchAll(/[.!?](?=\s|$)/g)].map(m => m.index! + 1).filter(i => i <= max);
@@ -110,22 +90,18 @@ export function sentencesWithin(text: string, max: number): string {
   return `${t.slice(0, space > max / 2 ? space : max - 1)}…`;
 }
 
-export interface ReplyGist {
+interface ReplyGist {
   first: string;
-  /** Its closing paragraph; the same text as `first` for a reply of one paragraph. */
   closing: string;
-  /** A paragraph near the end that starts "Decision for the lead:", without that label. */
   decision?: string;
 }
 
-/** What a settle line carries of a reply: its first line and its closing paragraph, or the decision it leaves the lead. */
-export function replyGist(reply?: string): ReplyGist | null {
+function replyGist(reply?: string): ReplyGist | null {
   const t = reply?.trim();
   if (!t) return null;
   const cut = OMITTED.exec(t);
   const head = cut ? t.slice(0, cut.index) : t;
   const paras = (cut ? t.slice(cut.index + cut[0].length) : t).split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
-  // the excerpt's tail starts inside a paragraph: drop the sentence it cut
   const at = cut && paras.length ? paras[0]!.search(/[.!?]\s/) : -1;
   if (at >= 0) paras[0] = paras[0]!.slice(at + 2).trim();
   const firstLine = (head.split("\n").map(l => l.trim()).find(Boolean) ?? "").replace(/^[#>*\s]+/, "").replace(/\*\*/g, "");
@@ -135,7 +111,6 @@ export function replyGist(reply?: string): ReplyGist | null {
   return { first, closing, ...(asked ? { decision: sentencesWithin(asked.replace(DECISION, ""), GIST_CLOSING) } : {}) };
 }
 
-/** `: <first line> … <closing paragraph>`, or the one of them a short reply has. */
 function gistTail(reply?: string): string {
   const g = replyGist(reply);
   if (!g) return "";
@@ -143,8 +118,7 @@ function gistTail(reply?: string): string {
   return `: ${g.first} … ${g.closing}`;
 }
 
-/** What a watch line says, for a reader that routes on it (the channel's meta `state`). */
-export type WatchKind =
+type WatchKind =
   | "parked" | "needs_input" | "workflow_asks" | "quota" | "open-todos" | "incomplete" | "asks" | "landed" | "settled"
   | "done" | "failed" | "stopped" | "interrupted" | "gone" | (string & {});
 
@@ -171,16 +145,7 @@ function ownWorkLine(lane: LaneSnap): string {
   return `settled, ${parts.join(" and ")} ${shells.length + watches.length === 1 ? "wakes" : "wake"} it`;
 }
 
-/**
- * A line for Monitor, or null to keep waiting. `needs_input` and a workflow
- * ask are lines: someone has to answer, and waiting further would hide that.
- * A quota wall names when the plan resets; a chat that waits for its plan
- * says whose and until when (the watcher prints it and keeps watching:
- * rowWaitsForPlan); every other settle carries the reply's first line and its
- * closing paragraph. A turn ending on "Decision for the lead:" asks, even
- * landed or with background work going; a landing notice's turn says the PR.
- */
-export function watchEvent(threadId: string, lane: LaneSnap | null, x: WatchExtras = {}): Omit<WatchEvent, "threadId"> | null {
+function watchEvent(threadId: string, lane: LaneSnap | null, x: WatchExtras = {}): Omit<WatchEvent, "threadId"> | null {
   if (!lane) return null;
   const title = lane.title?.trim() || threadId;
   const at = `${x.machine ? `${x.machine}: ` : ""}${title} (${threadId})`;
@@ -231,13 +196,11 @@ export interface FleetRow extends LaneSnap {
   resetsAt?: number;
 }
 
-/** A chat that waits for its plan's reset and goes on by itself: told once, then watched, never a reason to exit. */
 export const rowWaitsForPlan = (row: LaneSnap): boolean => row.state === "parked" && !row.live;
 
-export const rowWaitsOnPerson = (row: FleetRow): boolean => row.state === "needs_input" || (row.runsAsking ?? 0) > 0;
+const rowWaitsOnPerson = (row: FleetRow): boolean => row.state === "needs_input" || (row.runsAsking ?? 0) > 0;
 
-/** A chat the batch still waits on: in flight, or blocked on a person (not settled). */
-export function rowOpen(row: FleetRow): boolean {
+function rowOpen(row: FleetRow): boolean {
   if (rowWaitsOnPerson(row)) return true;
   if (row.working || row.live || IN_FLIGHT.has(row.state)) return true;
   if (rowSettledOnOwnWork(row)) return true;
@@ -250,7 +213,6 @@ const ownMark = (row: FleetRow): string => {
   return ids.length ? `+own${ids.join(".")}` : "";
 };
 
-/** The mark a fleet read keeps of a chat: its state, a workflow ask, an open-todos settle, a landing, a crash resume, the reply. */
 export function rowMark(row: FleetRow): string {
   const landed = row.state === "done" && row.landed ? `+landed${row.landed.pr}` : "";
   const reply = !row.live && row.replySeq !== undefined ? `+r${row.replySeq}` : "";
@@ -260,14 +222,12 @@ export function rowMark(row: FleetRow): string {
 const REPLY_PART = /\+r\d+$/;
 const replyPart = (mark: string | undefined): string | undefined => mark ? REPLY_PART.exec(mark)?.[0] : undefined;
 
-/** A mark without the reply part (a server cursor's, an older arm's) matches on the rest. */
 export function sameMark(before: string | undefined, mark: string): boolean {
   if (before === undefined) return false;
   return before === mark || (!replyPart(before) && before === mark.replace(REPLY_PART, ""));
 }
 
-/** A mark back to whether the batch still waits on that chat. */
-export function markOpen(mark: string): boolean {
+function markOpen(mark: string): boolean {
   const state = markState(mark);
   if (state === "needs_input" || mark.includes("+asking") || mark.includes("+own")) return true;
   if (IN_FLIGHT.has(state)) return true;
@@ -275,25 +235,14 @@ export function markOpen(mark: string): boolean {
   return !SETTLED.has(state);
 }
 
-export interface FleetStep {
-  /** One line per event since the previous read, in the read's row order. */
+interface FleetStep {
   lines: string[];
-  /** The same lines with the chat and what each says. */
   events: WatchEvent[];
   marks: Map<string, string>;
-  /** Chats the batch still waits on (in flight or blocked on a person). */
   open: number;
-  /** Lines that need a person now: the watcher exits so the lead can answer. */
   answers: number;
 }
 
-/**
- * One fleet read against the marks of the previous one: a line per changed mark
- * that settled, hit a quota wall, asks or needs a person; a working chat and a
- * crash resume going on by itself stay silent. A chat that left mid-flight
- * (archived, deleted) is named. `complete` false: the read was cut, so a
- * missing chat is not gone.
- */
 export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { machine?: string; complete?: boolean } = {}): FleetStep {
   const marks = new Map<string, string>();
   const events: WatchEvent[] = [];
@@ -301,7 +250,6 @@ export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { ma
   let answers = 0;
   for (const row of rows) {
     const prev = before.get(row.threadId);
-    // mid-turn the told reply rides along, so a wordless turn never re-tells it
     const mark = row.live ? `${rowMark(row)}${replyPart(prev) ?? ""}` : rowMark(row);
     marks.set(row.threadId, mark);
     if (sameMark(prev, mark)) {
@@ -317,12 +265,10 @@ export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { ma
       if (ev) { events.push(ev); answers++; }
       continue;
     }
-    // waiting for its plan: one line, and the batch still waits on it (it goes on by itself)
     if (rowWaitsForPlan(row)) { open++; if (ev) events.push(ev); continue; }
     if (rowSettledOnOwnWork(row)) { open++; if (ev) { events.push(ev); if (ev.kind === "asks") answers++; } continue; }
     const going = rowOpen(row);
     if (going) open++;
-    // a decision is an answer even with background work going
     if (ev && (!going || ev.kind === "asks")) { events.push(ev); if (ev.kind === "asks") answers++; }
   }
   if (x.complete !== false) {
@@ -337,7 +283,6 @@ export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { ma
 const goneEvent = (id: string, machine?: string): WatchEvent =>
   ({ threadId: id, kind: "gone", line: `[act] ${machine ? `${machine}: ` : ""}${id} left the fleet (archived or deleted)`, ...(machine ? { machine } : {}) });
 
-/** The line that ends a settled batch: one count per state it settled into (an open-todos settle counts its own). */
 export function fleetSummary(rows: FleetRow[], machines = 1): string {
   const counts = new Map<string, number>();
   for (const r of rows) {
@@ -351,9 +296,6 @@ export function fleetSummary(rows: FleetRow[], machines = 1): string {
 
 const markState = (mark: string): string => mark.split(/[+~?]/)[0] ?? mark;
 
-/** The re-arm line at the deadline: what is still going, so the lead knows what it re-arms for.
- *  `moreMarks` are chats a cut page omitted (the lanes cursor's marks): a queued, asking, or parked
- *  chat past the limit is still the batch's, and the line names it. A plan wait never drops off this line. */
 export function fleetDeadline(rows: FleetRow[], moreMarks?: Iterable<string>): string {
   const counts = new Map<string, number>();
   const add = (state: string) => counts.set(state, (counts.get(state) ?? 0) + 1);
@@ -380,10 +322,6 @@ export function decodeFleetCursor(cursor: string): Map<string, string> | null {
   } catch { return null; }
 }
 
-/**
- * Chats the cursor names that this page did not. Null when the cursor is missing or does not cover the page
- * (it is not this read's matched set, so a chat absent from the page cannot be judged from it).
- */
 export function offPageMarks(rows: FleetRow[], cursor: Map<string, string> | null): Map<string, string> | null {
   if (!cursor) return null;
   for (const r of rows) if (!cursor.has(r.threadId)) return null;
@@ -393,11 +331,6 @@ export function offPageMarks(rows: FleetRow[], cursor: Map<string, string> | nul
   return off;
 }
 
-/**
- * Omitted chats whose lane the cursor cannot finish: a question or a workflow ask (the lead has to answer),
- * a quota wall (the line names when it resets), or `interrupted` (a pending crash resume stays open, and
- * the cursor's mark does not say which). The watcher reads those lanes by id.
- */
 export function offPageNeedsDetail(off: Map<string, string>): string[] {
   const ids: string[] = [];
   for (const [id, mark] of off) {
@@ -407,13 +340,6 @@ export function offPageNeedsDetail(off: Map<string, string>): string[] {
   return ids;
 }
 
-/**
- * Whether this read may end the batch. A complete page is settled when every row is. A cut page is settled
- * only when every omitted mark is a state the cursor describes completely (`done`, `failed`, …). An omitted
- * `interrupted` is not: the resume mark is not in the cursor, and one pending resume is still the batch's.
- * `off` null on a cut page means the rest could not be read. A plan wait (`parked`) is open, on the page
- * and in an omitted mark, so it never ends the batch.
- */
 export function fleetPageSettled(rows: FleetRow[], complete: boolean, off: Map<string, string> | null): boolean {
   if (rows.some(row => rowWaitsForPlan(row) || rowOpen(row))) return false;
   if (complete) return true;
@@ -425,7 +351,6 @@ export function fleetPageSettled(rows: FleetRow[], complete: boolean, off: Map<s
   return true;
 }
 
-/** Rows the settled line counts: the page, plus omitted chats whose state the cursor already settled. */
 export function fleetSummaryRows(rows: FleetRow[], off?: Map<string, string> | null): FleetRow[] {
   if (!off?.size) return rows;
   const extra: FleetRow[] = [];
@@ -435,10 +360,6 @@ export function fleetSummaryRows(rows: FleetRow[], off?: Map<string, string> | n
 
 const atId = (id: string, machine?: string) => `${machine ? `${machine}: ` : ""}${id} (${id})`;
 
-/**
- * A settle the page cut off. The cursor has the state and not the reply; the line still names the chat, once.
- * A question, a workflow ask and `interrupted` are not here: those lanes are read whole.
- */
 export function offPageEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
   const out: WatchEvent[] = [];
   for (const [id, mark] of off) {
@@ -450,10 +371,6 @@ export function offPageEvents(before: Map<string, string>, off: Map<string, stri
   return out;
 }
 
-/**
- * A person is waiting on a chat the page cut off and the detail read did not return. The watcher exits on it,
- * the same as a question on the page; the line has no question text because the cursor does not carry one.
- */
 export function offPageAnswerEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
   const out: WatchEvent[] = [];
   const at = (id: string, kind: WatchKind, said: string) => out.push({ threadId: id, kind, line: `[act] ${atId(id, machine)} ${said}`, ...(machine ? { machine } : {}) });
@@ -466,10 +383,6 @@ export function offPageAnswerEvents(before: Map<string, string>, off: Map<string
   return out;
 }
 
-/**
- * A chat the previous read was still waiting on, now in neither the page nor the cursor: archived or deleted.
- * One that had already settled is not named; its line already went out. `cursor` is this read's matched set.
- */
 export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], cursor: Map<string, string>, machine?: string): WatchEvent[] {
   const seen = new Set(rows.map(r => r.threadId));
   for (const id of cursor.keys()) seen.add(id);
@@ -481,16 +394,9 @@ export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], c
 export interface RunSnap {
   runId: string;
   name: string;
-  /** The view's state: running, waiting, paused, awaiting_approval, new, or an end (completed, failed, stopped, superseded). */
   state: string;
-  /** The run's open asks (an approval, a program question, a cap): the first's title. */
   asks: { title?: string }[];
-  /** Why nothing runs while it waits on a plan, and when that window resets. */
   waiting?: { reason?: string; until?: number };
-  /**
-   * The latest launch's agent calls (the view's `calls`): an agent parking at a
-   * plan wall or failing while the run stays "running" surfaces only here.
-   */
   agents?: { key: string; label: string; state: string; reason?: string; until?: number }[];
   error?: string | null;
   short?: { failed: number; notRun: string[] };
@@ -498,17 +404,12 @@ export interface RunSnap {
 
 const RUN_ENDS = new Set(["completed", "failed", "stopped", "superseded"]);
 
-export interface RunStep {
+interface RunStep {
   line: string | null;
   mark: string;
-  /** The run ended, paused or waits on a person: the watcher exits. */
   exit: boolean;
 }
 
-/**
- * A run mark back to its run-level part and each agent's state. Null on a mark
- * written before agents were tracked; that mark re-reads as a change once.
- */
 function runMark(mark: string | null): { run: string; agents: Record<string, string> } | null {
   if (!mark) return null;
   try {
@@ -518,10 +419,6 @@ function runMark(mark: string | null): { run: string; agents: Record<string, str
   } catch { return null; }
 }
 
-/**
- * Agents whose state changed since `before` into one worth a line: parked at a
- * plan wall, held before it could start, or failed while the run goes on.
- */
 function agentNews(snap: RunSnap, before: Record<string, string>): string[] {
   const news: string[] = [];
   for (const a of snap.agents ?? []) {
@@ -534,13 +431,6 @@ function agentNews(snap: RunSnap, before: Record<string, string>): string[] {
   return news;
 }
 
-/**
- * One run read against the mark of the previous one. A line for an ask, an
- * end or a pause (the run goes nowhere until someone acts, so the watcher
- * exits beside the line), one for a plan wall with its reset, and one for an
- * agent of it parking or failing while the run goes on; a run that merely
- * advances says nothing. The same state twice says nothing.
- */
 export function runStep(snap: RunSnap, before: string | null, machine?: string): RunStep {
   const at = `${machine ? `${machine}: ` : ""}run ${snap.name || snap.runId} (${snap.runId})`;
   const agents: Record<string, string> = {};
@@ -562,7 +452,6 @@ export function runStep(snap: RunSnap, before: string | null, machine?: string):
   const prev = runMark(before);
   const news = agentNews(snap, prev?.agents ?? {});
   if (snap.state === "waiting") {
-    // the run-level line names the wall; only an agent change since is separate news
     if (prev !== null && prev.run === run) {
       if (news.length) return { line: `[act] ${at}: ${news.join("; ")}`, mark, exit: false };
       return { line: null, mark, exit: false };
@@ -575,22 +464,16 @@ export function runStep(snap: RunSnap, before: string | null, machine?: string):
   return { line: null, mark, exit: false };
 }
 
-/** Just under Monitor's 30 minute kill, so a still-running chat can be re-armed. */
 export const WATCH_MAX_MS = 29 * 60 * 1000;
 
 export function deadlineLine(threadId: string): string {
   return `[act] ${threadId} still working. Arm the watcher again.`;
 }
 
-/** The re-arm line at the deadline for a run (on `machine` when it isn't this one). */
 export function runDeadline(snap: RunSnap, machine?: string): string {
   return `[act] ${machine ? `${machine}: ` : ""}run ${snap.name || snap.runId} (${snap.runId}) still ${snap.state}. Arm the watcher again.`;
 }
 
-/**
- * The one line a follow watcher prints when Monitor's cap ends it: what it still follows, and that nothing it saw
- * is told twice when it is armed again with the same filters.
- */
 export function followDeadline(rows: FleetRow[], filters: string): string {
   const counts = new Map<string, number>();
   for (const r of rows) if (rowOpen(r) || rowWaitsForPlan(r)) { const s = rowSettledOnOwnWork(r) ? "waiting on own work" : r.state; counts.set(s, (counts.get(s) ?? 0) + 1); }
@@ -598,11 +481,7 @@ export function followDeadline(rows: FleetRow[], filters: string): string {
   return `[act] follow (${filters}) reached Monitor's 30 minute cap${going ? ` with ${going}` : ""}: arm the same command again (nothing it told is told twice), or add these filters to the plugin's monitor with --follow --add, which needs no arming.`;
 }
 
-/**
- * Chats a follow watcher sees for the first time, its filter just added: the ones a person waits on, and the ones that
- * settled within this long, are told; older settles are history, not news.
- */
-export const FOLLOW_RECENT_MS = 15 * 60_000;
+const FOLLOW_RECENT_MS = 15 * 60_000;
 
 export function primeNews(row: FleetRow, now: number): boolean {
   if (rowWaitsOnPerson(row)) return true;
@@ -610,7 +489,6 @@ export function primeNews(row: FleetRow, now: number): boolean {
   return typeof row.updatedAt === "number" && now - row.updatedAt <= FOLLOW_RECENT_MS;
 }
 
-/** What the session's monitor follows (follow.json `follows`): lane prefixes, chat ids, and the machines to read. */
 export interface Follows { lanePrefixes: string[]; threads: string[]; machines?: string }
 
 const followStrings = (v: unknown): string[] =>
@@ -622,7 +500,6 @@ export function followsOf(v: unknown): Follows {
   return { lanePrefixes: followStrings(o.lanePrefixes), threads: followStrings(o.threads), ...(machines ? { machines } : {}) };
 }
 
-/** `remove` drops the named filters; `machines` "" clears the machine choice. */
 export function editFollows(prev: Follows, edit: { remove?: boolean; lanePrefixes: string[]; threads: string[]; machines?: string }): Follows {
   const merge = (a: string[], b: string[]) => edit.remove ? a.filter(x => !b.includes(x)) : [...new Set([...a, ...b])];
   const machines = edit.machines === undefined ? prev.machines : edit.remove ? undefined : edit.machines || undefined;

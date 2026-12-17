@@ -6,7 +6,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 
-export interface Feed {
+interface Feed {
   schemaVersion: number;
   listings: {
     id: string;
@@ -67,18 +67,16 @@ function connectorProblems(l: Feed["listings"][number]): string[] {
   return errors;
 }
 
+const validate = new Ajv2020({ allErrors: true }).compile<Feed>(JSON.parse(readFileSync(join(root, "listings.schema.json"), "utf8")));
+
 export function validateListings(feed: unknown, pkgVersion: string): string[] {
   const errors: string[] = [];
-  const schema = JSON.parse(readFileSync(join(root, "listings.schema.json"), "utf8"));
-  const ajv = new Ajv2020({ allErrors: true });
-  const validate = ajv.compile(schema);
   if (!validate(feed)) {
     for (const e of validate.errors ?? []) errors.push(`schema: ${e.instancePath || "(root)"}: ${e.message}`);
     return errors;
   }
-  const typed = feed as Feed;
   const ids = new Set<string>();
-  for (const l of typed.listings) {
+  for (const l of feed.listings) {
     const where = `listing ${l.id}`;
     if (ids.has(l.id)) errors.push(`duplicate listing id: ${l.id}`);
     ids.add(l.id);
@@ -111,7 +109,7 @@ export function validateListings(feed: unknown, pkgVersion: string): string[] {
       errors.push(`${where}: source.ref must be an immutable 40-char commit SHA (got "${l.source.ref ?? ""}")`);
     }
   }
-  const mcp = typed.listings.find(l => l.id === "act-mcp");
+  const mcp = feed.listings.find(l => l.id === "act-mcp");
   if (!mcp) {
     errors.push("the act-mcp listing is missing");
     return errors;

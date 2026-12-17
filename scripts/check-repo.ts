@@ -54,7 +54,7 @@ export function scanSecrets(files: { path: string; content: string }[]): string[
   return findings;
 }
 
-export interface ListingEntry {
+interface ListingEntry {
   id: string;
   [key: string]: unknown;
 }
@@ -114,23 +114,15 @@ if (import.meta.main) {
     .map(p => ({ path: p, content: readFileSync(join(root, p), "utf8") }));
   const errors = [...scanSecrets(files), ...scanSuppressions(files)];
 
-  const notesIdx = argv.indexOf("--release-notes");
-  if (notesIdx >= 0) {
-    const text = argv[notesIdx + 1];
-    if (text === undefined) {
-      console.error("Usage: bun scripts/check-repo.ts --release-notes <text>");
+  for (const [flag, label] of [["--release-notes", "release notes"], ["--tag-message", "tag message"]] as const) {
+    const index = argv.indexOf(flag);
+    if (index < 0) continue;
+    const value = argv[index + 1];
+    if (value === undefined) {
+      console.error(`Usage: bun scripts/check-repo.ts ${flag} <text>`);
       process.exit(2);
     }
-    errors.push(...checkPublicOneLine("release notes", text));
-  }
-  const tagIdx = argv.indexOf("--tag-message");
-  if (tagIdx >= 0) {
-    const text = argv[tagIdx + 1];
-    if (text === undefined) {
-      console.error("Usage: bun scripts/check-repo.ts --tag-message <text>");
-      process.exit(2);
-    }
-    errors.push(...checkPublicOneLine("tag message", text));
+    errors.push(...checkPublicOneLine(label, value));
   }
 
   const prIdx = argv.indexOf("--pr-diff");

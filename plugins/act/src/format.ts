@@ -1,7 +1,4 @@
-// Text for /act:status, the session-start hook, and the status line.
-// Credential fields are dropped on purpose: this is a glance, not a dump.
-
-export interface MeterSnap {
+interface MeterSnap {
   label?: string;
   leftPercent?: number;
   exhausted?: boolean;
@@ -39,7 +36,6 @@ export function liveLanes(lanes: readonly LaneSnap[]): LaneSnap[] {
   return lanes.filter(l => l.working || WORKING.has(l.state));
 }
 
-/** One status-line segment. Empty when nothing is running, so the bar stays quiet. */
 export function runningSegment(lanes: readonly LaneSnap[]): string {
   const live = liveLanes(lanes);
   if (!live.length) return "";
@@ -58,7 +54,7 @@ export function fleetLines(lanes: readonly LaneSnap[]): string[] {
   });
 }
 
-export function machineLines(machines: readonly MachineSnap[]): string[] {
+function machineLines(machines: readonly MachineSnap[]): string[] {
   if (!machines.length) return ["No machines reported."];
   return machines.map(m => {
     const here = m.thisMachine ? " (this machine)" : "";
@@ -67,7 +63,7 @@ export function machineLines(machines: readonly MachineSnap[]): string[] {
   });
 }
 
-export function quotaLines(providers: readonly ProviderSnap[]): string[] {
+function quotaLines(providers: readonly ProviderSnap[]): string[] {
   if (!providers.length) return ["No provider state."];
   return providers.map(p => {
     const name = p.name ?? p.id;
@@ -82,7 +78,7 @@ export function quotaLines(providers: readonly ProviderSnap[]): string[] {
   });
 }
 
-export interface StatusInput {
+interface StatusInput {
   app: string;
   lanes: readonly LaneSnap[];
   machines: readonly MachineSnap[];
@@ -90,7 +86,6 @@ export interface StatusInput {
   notes?: readonly string[];
 }
 
-/** The /act:status report. Never includes credential objects. */
 export function renderStatus(input: StatusInput): string {
   const parts = [
     `Act at ${input.app}`,

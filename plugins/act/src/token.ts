@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Default file the HTTP bridge's operator token lives in. Never printed. */
-export function defaultTokenFile(env: Record<string, string | undefined>, home = homedir()): string {
+function defaultTokenFile(env: Record<string, string | undefined>, home = homedir()): string {
   if (env.ACT_MCP_TOKEN_FILE?.trim()) return env.ACT_MCP_TOKEN_FILE.trim();
   const base = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
   return join(base, "act", "mcp-token");
@@ -11,15 +10,9 @@ export function defaultTokenFile(env: Record<string, string | undefined>, home =
 
 export interface Bearer {
   token: string | null;
-  /** Safe to print: never the token, never the file body. */
   error: string | null;
 }
 
-/**
- * The bearer for an already-running local bridge. `ACT_MCP_TOKEN` wins.
- * A missing file is "no token", not an error. A read failure names the path
- * and the code, not the contents.
- */
 export function readBearer(
   env: Record<string, string | undefined>,
   read: (path: string) => string = (path) => readFileSync(path, "utf8"),

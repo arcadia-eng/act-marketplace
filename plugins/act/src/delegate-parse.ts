@@ -1,7 +1,7 @@
 import { probeApp } from "./local.js";
 import { LOCAL_APP_URL } from "./target.js";
 
-export interface DelegateControls {
+interface DelegateControls {
   model?: string;
   effort?: string;
   machine?: string;
@@ -10,7 +10,7 @@ export interface DelegateControls {
   workspace: string;
 }
 
-export type DelegateParseResult =
+type DelegateParseResult =
   | {
       ok: true;
       mode: "bridged" | "direct";
@@ -20,7 +20,7 @@ export type DelegateParseResult =
     }
   | { ok: false; error: string };
 
-export type DelegatePlanResult =
+type DelegatePlanResult =
   | {
       ok: true;
       mode: "bridged" | "direct";
@@ -35,7 +35,7 @@ export type DelegatePlanResult =
 
 const VALUE_FLAGS = new Set(["--model", "--effort", "--machine", "--lane", "--workspace"]);
 
-export function parseDelegateArgs(argv: readonly string[], cwd: string): DelegateParseResult {
+function parseDelegateArgs(argv: readonly string[], cwd: string): DelegateParseResult {
   const controls: DelegateControls = { ephemeral: false, workspace: cwd };
   let background = false;
   let direct = false;
@@ -97,7 +97,7 @@ export function parseDelegateArgs(argv: readonly string[], cwd: string): Delegat
 export async function resolveDelegatePlan(
   argv: readonly string[],
   cwd: string,
-  opts: { base?: string; probe?: (base: string) => Promise<boolean> } = {},
+  base = process.env.ACT_URL ?? LOCAL_APP_URL,
 ): Promise<DelegatePlanResult> {
   const parsed = parseDelegateArgs(argv, cwd);
   if (!parsed.ok) return parsed;
@@ -112,9 +112,7 @@ export async function resolveDelegatePlan(
       brief: parsed.brief,
     };
   }
-  const base = (opts.base ?? LOCAL_APP_URL).replace(/\/$/, "");
-  const probe = opts.probe ?? ((url: string) => probeApp(url));
-  const appUp = await probe(base);
+  const appUp = await probeApp(base);
   if (!appUp) {
     return {
       ok: true,

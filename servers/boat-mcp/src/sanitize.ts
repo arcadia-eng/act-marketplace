@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { BoatError, isSandboxId, row, type Row } from "./boat-client";
 
 export const sizes = ["small", "default", "large", "xlarge"] as const;
-export const sandboxStates = [
+const sandboxStates = [
   "init", "provisioning", "provisioned", "cloning", "ready", "idle",
   "running", "archiving", "archived", "error", "cancelled",
 ] as const;
@@ -47,7 +47,7 @@ const nullable = <T>(v: unknown, f: (v: unknown) => T | undefined) => v === null
 const rows = (v: unknown) => Array.isArray(v) ? v.map(row) : [];
 const date = (v: unknown) => typeof v === "string" && dateTime.test(v) && Number.isFinite(Date.parse(v)) ? v : undefined;
 
-export function oneOf<const T extends string>(value: unknown, options: readonly T[]): T | undefined {
+function oneOf<const T extends string>(value: unknown, options: readonly T[]): T | undefined {
   return options.find(option => option === value);
 }
 

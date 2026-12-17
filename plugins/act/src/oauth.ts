@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-/** What login.ts persists. Access tokens are short; refresh is the session. */
 export interface StoredOAuth {
   mcpUrl: string;
   tokenEndpoint: string;
@@ -11,7 +10,6 @@ export interface StoredOAuth {
   redirectUri: string;
   accessToken?: string;
   refreshToken?: string;
-  /** Epoch ms. Absent means "use it until the server says otherwise". */
   expiresAt?: number;
 }
 
@@ -22,7 +20,7 @@ export function oauthPath(env: Record<string, string | undefined>, home = homedi
   return join(base, "act", "claude-plugin-oauth.json");
 }
 
-export function loadOAuth(text: string): StoredOAuth | null {
+function loadOAuth(text: string): StoredOAuth | null {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return null; }
   if (!raw || typeof raw !== "object") return null;
@@ -40,22 +38,17 @@ export function loadOAuth(text: string): StoredOAuth | null {
   };
 }
 
-export function readOAuthFile(path: string): StoredOAuth | null {
+function readOAuthFile(path: string): StoredOAuth | null {
   try { return loadOAuth(readFileSync(path, "utf8")); } catch { return null; }
 }
 
-/**
- * Where a sign-in may be saved, in the order the MCP entry reads them: an explicit file alone; else Claude's plugin
- * data dir (what /act:login writes), then the config file a sign-in run outside Claude Code writes.
- */
-export function oauthPaths(env: Record<string, string | undefined>, home = homedir()): string[] {
+function oauthPaths(env: Record<string, string | undefined>, home = homedir()): string[] {
   const first = oauthPath(env, home);
   if (env.ACT_MCP_OAUTH_FILE?.trim()) return [first];
   const shared = oauthPath({ ...env, CLAUDE_PLUGIN_DATA: undefined }, home);
   return first === shared ? [first] : [first, shared];
 }
 
-/** The first saved sign-in, with the file it came from (a refreshed token goes back there). */
 export function findOAuth(env: Record<string, string | undefined>, home = homedir()): { path: string; stored: StoredOAuth } | null {
   for (const path of oauthPaths(env, home)) {
     const stored = readOAuthFile(path);
@@ -64,7 +57,6 @@ export function findOAuth(env: Record<string, string | undefined>, home = homedi
   return null;
 }
 
-/** Mode 0600, temp-then-rename. Callers pass a path they are allowed to own. */
 export function writeOAuthFile(path: string, stored: StoredOAuth): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.tmp`;
@@ -72,7 +64,6 @@ export function writeOAuthFile(path: string, stored: StoredOAuth): void {
   renameSync(tmp, path);
 }
 
-/** RFC 7636 S256. Verifier is base64url of 32 random bytes unless one is given. */
 export function pkcePair(verifier = randomBytes(32).toString("base64url")): { verifier: string; challenge: string } {
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   return { verifier, challenge };
@@ -80,13 +71,13 @@ export function pkcePair(verifier = randomBytes(32).toString("base64url")): { ve
 
 const SKEW_MS = 30_000;
 
-export function accessUsable(stored: StoredOAuth, now = Date.now()): boolean {
+function accessUsable(stored: StoredOAuth, now = Date.now()): boolean {
   if (!stored.accessToken) return false;
   if (stored.expiresAt === undefined) return true;
   return stored.expiresAt - now > SKEW_MS;
 }
 
-export class OAuthError extends Error {
+class OAuthError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "OAuthError";
@@ -127,7 +118,6 @@ async function postForm(url: string, body: URLSearchParams, fetchFn: typeof fetc
   return json ?? {};
 }
 
-/** Refresh. The error names the OAuth error code, never either token. */
 export async function refreshAccess(stored: StoredOAuth, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<StoredOAuth> {
   if (!stored.refreshToken) throw new OAuthError("not signed in (no refresh token)");
   const json = await postForm(stored.tokenEndpoint, new URLSearchParams({
@@ -155,7 +145,6 @@ export async function exchangeCode(
   return applyToken({ ...stored }, json, now);
 }
 
-/** Use the stored access token, refreshing once when it is due or missing. */
 export async function ensureAccess(stored: StoredOAuth, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<StoredOAuth> {
   if (accessUsable(stored, now)) return stored;
   return refreshAccess(stored, fetchFn, now);

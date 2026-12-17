@@ -1,12 +1,4 @@
 #!/usr/bin/env bun
-// Claude Code's MCP entry. Starts the Act bridge on stdio whenever this
-// machine has one (a checkout, or the installed app's own copy), at once and
-// whether or not Act is running: the bridge lists its tools from its own
-// manifest and answers each call with "Act is not running" until the app
-// is up, so Claude Code never caches a failed server and nothing needs
-// /plugin to come back. Without a bridge on disk: the HTTP bridge already
-// listening, or the hosted MCP with the saved OAuth token. Does not bind 8789
-// or 8792.
 
 import { createInterface } from "node:readline";
 import { findBridge, type Bridge } from "../src/bridge-path.js";
@@ -33,7 +25,6 @@ async function probe(): Promise<{ appUp: boolean; bridgeUp: boolean }> {
 
 async function runStdio(bridge: Bridge, actUrl: string): Promise<void> {
   console.error(`act mcp: stdio bridge (${bridge.entry}) → ${actUrl}`);
-  // in the session's folder: none of its .env, bunfig.toml or tsconfig.json (scripts/bun.sh)
   const proc = Bun.spawn([bridge.bun, "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", bridge.entry], {
     stdin: "inherit",
     stdout: "inherit",
@@ -60,7 +51,7 @@ async function bearerFor(target: Target, stored: StoredOAuth | null, path: strin
   try {
     const next = await ensureAccess(stored);
     if (next !== stored && next.accessToken !== stored.accessToken) {
-      try { writeOAuthFile(path, next); } catch { /* the in-memory token still works this process */ }
+      try { writeOAuthFile(path, next); } catch {}
     }
     return { token: next.accessToken ?? null, stored: next };
   } catch (e) {
@@ -70,9 +61,7 @@ async function bearerFor(target: Target, stored: StoredOAuth | null, path: strin
 }
 
 async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
-  const where = target.mode === "http" ? target.mcpUrl : target.mcpUrl;
-  console.error(`act mcp: ${target.mode} → ${where}`);
-  // the sign-in and the file it came from: Claude's plugin data dir (/act:login), else the shared config file
+  console.error(`act mcp: ${target.mode} → ${target.mcpUrl}`);
   const found = target.mode === "remote" ? findOAuth(env) : null;
   let path = found?.path ?? oauthPath(env);
   let stored = found?.stored ?? null;
@@ -89,13 +78,6 @@ async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
       continue;
     }
     let result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token: auth.token, sessionId });
-    if (result.status === 0) {
-      // unreachable: answer the call with the reason and keep this process up; the next call tries again
-      const isRequest = !!message && typeof message === "object" && "id" in message;
-      if (isRequest) write(result.response);
-      continue;
-    }
-    // a sign-in saved since this process started (/act:login) is taken up here, no restart needed
     const signedIn = result.status === 401 && target.mode === "remote" ? findOAuth(env) : null;
     if (signedIn && signedIn.stored.accessToken !== stored?.accessToken) {
       path = signedIn.path;
@@ -118,10 +100,9 @@ async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
   }
 }
 
-// The bridge on disk decides first: with one, no probe (and no wait) at all.
 const bridge = env.ACT_MCP_REMOTE === "1" ? null : findBridge(starts());
-const probeResult = bridge ? null : await probe();
-const chosen = chooseTarget(env, probeResult, { stdioOnDisk: !!bridge });
+const probeResult = bridge || env.ACT_MCP_REMOTE === "1" ? null : await probe();
+const chosen = chooseTarget(env, probeResult);
 const resolved = resolveTarget(chosen, { stdioEntry: bridge?.entry ?? null, bridgeUp: probeResult?.bridgeUp ?? false });
 
 if (resolved.mode === "missing") {

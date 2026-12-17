@@ -58,13 +58,6 @@ const workerTtl = integer(1, 2_592_000);
 const ciTtl = integer(1, 21_600);
 const sandboxRoute = (sandboxId: string): `/sandboxes/${string}` => `/sandboxes/${sandboxId}`;
 
-function pageParams({ cursor, limit }: { cursor?: string; limit?: number }) {
-  const p = new URLSearchParams();
-  if (cursor !== undefined) p.set("cursor", cursor);
-  if (limit !== undefined) p.set("limit", String(limit));
-  return p;
-}
-
 const pageCursors = new PageCursors();
 let journal: { directory: string; bindingId: string; instance: Journal } | undefined;
 
@@ -100,10 +93,12 @@ class Context {
     return journal.instance;
   }
 
-  pageQuery(toolName: PagedTool, args: { cursor?: string; limit?: number }) {
+  pageQuery(toolName: PagedTool, { cursor, limit }: { cursor?: string; limit?: number }) {
     const bindingId = this.bindingId;
-    const cursor = args.cursor === undefined ? undefined : pageCursors.resolve(bindingId, toolName, args.cursor);
-    return pageParams({ ...args, cursor });
+    const params = new URLSearchParams();
+    if (cursor !== undefined) params.set("cursor", pageCursors.resolve(bindingId, toolName, cursor));
+    if (limit !== undefined) params.set("limit", String(limit));
+    return params;
   }
 
   nextCursor(toolName: PagedTool, response: Row) {
