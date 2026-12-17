@@ -88,18 +88,27 @@ export function checkServerBump(changedFiles: readonly string[], beforeVersion: 
   return [];
 }
 
-export function checkPublicOneLine(label: "release notes" | "tag message", raw: string): string[] {
-  const trimmed = raw.replace(/\r?\n$/, "");
+export function checkPublicOneLine(
+  label: "release notes" | "tag message" | "commit message" | "PR title",
+  raw: string,
+): string[] {
+  const trimmed = raw.replace(/(?:\r?\n)+$/, "");
   if (trimmed.trim().length === 0) {
     return [`${label} must be a non-empty single line`];
   }
-  if (/[\r\n]/.test(trimmed)) {
-    return [`${label} must be a single line (no line breaks)`];
+  const errors: string[] = [];
+  const [subject, ...rest] = trimmed.split(/\r?\n/);
+  if ([...subject!].length > 72) {
+    errors.push(`${label} exceeds 72 characters (${[...subject!].length})`);
   }
-  if ([...trimmed].length > 72) {
-    return [`${label} exceeds 72 characters (${[...trimmed].length})`];
+  if (rest.length > 0) {
+    errors.push(`${label} must be a single line (no body or line breaks)`);
   }
-  return [];
+  return errors;
+}
+
+export function checkCommitMessages(messages: readonly string[]): string[] {
+  return messages.flatMap(msg => checkPublicOneLine("commit message", msg));
 }
 
 function git(args: string[]): string {
@@ -114,7 +123,13 @@ if (import.meta.main) {
     .map(p => ({ path: p, content: readFileSync(join(root, p), "utf8") }));
   const errors = [...scanSecrets(files), ...scanSuppressions(files)];
 
-  for (const [flag, label] of [["--release-notes", "release notes"], ["--tag-message", "tag message"]] as const) {
+  const oneLineFlags = [
+    ["--release-notes", "release notes"],
+    ["--tag-message", "tag message"],
+    ["--commit-message", "commit message"],
+    ["--pr-title", "PR title"],
+  ] as const;
+  for (const [flag, label] of oneLineFlags) {
     const index = argv.indexOf(flag);
     if (index < 0) continue;
     const value = argv[index + 1];
@@ -142,6 +157,11 @@ if (import.meta.main) {
     const beforePkg = JSON.parse(git(["show", `${base}:servers/act-mcp/package.json`])) as { version: string };
     const afterPkg = JSON.parse(git(["show", `${head}:servers/act-mcp/package.json`])) as { version: string };
     errors.push(...checkServerBump(changed, beforePkg.version, afterPkg.version));
+    const prCommits = git(["log", "--format=%B", "-z", `${base}..${head}`]).split("\0").filter(Boolean);
+    errors.push(...checkCommitMessages(prCommits));
+  } else if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
+    const headCommits = git(["log", "-1", "--format=%B", "-z", "HEAD"]).split("\0").filter(Boolean);
+    errors.push(...checkCommitMessages(headCommits));
   }
 
   if (errors.length) {

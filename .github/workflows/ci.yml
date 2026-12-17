@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
@@ -18,4 +20,6 @@ jobs:
       - run: bun run --filter '@arcadia/act-mcp' typecheck
       - run: bun run check-repo
       - if: github.event_name == 'pull_request'
-        run: bun scripts/check-repo.ts --pr-diff ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bun scripts/check-repo.ts --pr-diff ${{ github.event.pull_request.base.sha }} ${{ github.event.pull_request.head.sha }} --pr-title "$PR_TITLE"

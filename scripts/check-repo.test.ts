@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets, scanSuppressions } from "./check-repo";
+import { checkCommitMessages, checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets, scanSuppressions } from "./check-repo";
 
 describe("scanSecrets", () => {
   test("flags credential patterns and ignores test files", () => {
@@ -41,19 +41,24 @@ describe("PR diff rules", () => {
   });
 });
 
-describe("public release and tag message rules", () => {
-  test("accepts one line up to 72 characters for release notes and tag messages", () => {
+describe("public one-line message rules", () => {
+  test("accepts one line up to 72 characters for releases, tags, commits, and PR titles", () => {
     expect(checkPublicOneLine("release notes", "Boat plugin 1.0.0")).toEqual([]);
     expect(checkPublicOneLine("release notes", "Boat plugin 1.0.0\n")).toEqual([]);
     expect(checkPublicOneLine("tag message", "a".repeat(72))).toEqual([]);
+    expect(checkPublicOneLine("PR title", "Boat plugin 1.0.0")).toEqual([]);
+    expect(checkCommitMessages(["Boat plugin 1.0.0\n"])).toEqual([]);
   });
 
-  test("rejects empty, multiline, or over-72-character release notes and tag messages", () => {
+  test("rejects empty, over-72-character subjects, and bodies", () => {
     expect(checkPublicOneLine("release notes", "").length).toBe(1);
     expect(checkPublicOneLine("release notes", "   ").length).toBe(1);
     expect(checkPublicOneLine("release notes", "Line one\nLine two").length).toBe(1);
     expect(checkPublicOneLine("release notes", "a".repeat(73)).length).toBe(1);
     expect(checkPublicOneLine("tag message", "Line one\nLine two").length).toBe(1);
     expect(checkPublicOneLine("tag message", "a".repeat(73)).length).toBe(1);
+    expect(checkPublicOneLine("PR title", "a".repeat(73)).length).toBe(1);
+    expect(checkCommitMessages(["Short subject\n\nBody line"]).length).toBe(1);
+    expect(checkCommitMessages([`${"a".repeat(81)}\n\nBody line 1\nBody line 2`]).length).toBe(2);
   });
 });
