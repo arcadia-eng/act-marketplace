@@ -10,6 +10,7 @@ export interface StoredOAuth {
   redirectUri: string;
   accessToken?: string;
   refreshToken?: string;
+
   expiresAt?: number;
 }
 

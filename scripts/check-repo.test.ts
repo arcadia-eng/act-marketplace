@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { checkCommitMessages, checkListingDiff, checkPublicOneLine, checkServerBump, scanSecrets, scanSuppressions } from "./check-repo";
 
@@ -61,4 +64,37 @@ describe("public one-line message rules", () => {
     expect(checkCommitMessages(["Short subject\n\nBody line"]).length).toBe(1);
     expect(checkCommitMessages([`${"a".repeat(81)}\n\nBody line 1\nBody line 2`]).length).toBe(2);
   });
+});
+
+test("commit summaries reject document references, line breaks and secret values", () => {
+  for (const msg of ["Update PLAYBOOK.md", "See docs/notes.MDX", "Follow internal docs", "One\rTwo", "One\u2028Two",
+    "Release\n\n- item\n- item", "Release\n\n", ["ACT_MCP_TOKEN", "a".repeat(20)].join("=")]) {
+    expect(checkCommitMessages([msg]).length).toBeGreaterThan(0);
+  }
+  expect(checkCommitMessages(["act 0.1.70\r\n", "Update MCP request handling"])).toEqual([]);
+});
+
+test("--commit-msg enforces the public rule without printing the input", () => {
+  const run = (message: string) => Bun.spawnSync([process.execPath, "scripts/check-repo.ts", "--commit-msg", message],
+    { cwd: join(import.meta.dir, ".."), env: { ...process.env, GITHUB_EVENT_NAME: "pull_request" } });
+  const result = run("Review PLAYBOOK.md");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).not.toContain("PLAYBOOK");
+  expect(run("Refresh listings").exitCode).toBe(0);
+});
+
+test("push checks include earlier commits in the same event", () => {
+  const dir = mkdtempSync(join(tmpdir(), "push-"));
+  try {
+    const event = join(dir, "event.json");
+    writeFileSync(event, JSON.stringify({ commits: [{ message: "Update GUIDE.md" }, { message: "Refresh listings" }] }));
+    const result = Bun.spawnSync([process.execPath, "scripts/check-repo.ts"], {
+      cwd: join(import.meta.dir, ".."),
+      env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: event },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).not.toContain("GUIDE");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

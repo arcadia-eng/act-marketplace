@@ -1,23 +1,36 @@
-import { describe, expect, test } from "bun:test";
+import { ActClient } from "./client";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Hono } from "hono";
 import { ACT_MCP_TOOL_NAMES, ACT_MCP_VERSION } from "./tools";
 import { createMcpApp } from "./app";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const home = mkdtempSync(join(tmpdir(), "act-mcp-"));
+const priorHome = process.env.ACT_HOME;
+beforeAll(() => { process.env.ACT_HOME = home; });
+afterAll(() => {
+  if (priorHome === undefined) delete process.env.ACT_HOME;
+  else process.env.ACT_HOME = priorHome;
+  rmSync(home, { recursive: true, force: true });
+});
 
 const TOKEN = "operator-secret";
 type Route = { status?: number; json: unknown };
 
 function setup(routes: Record<string, Route>, roots: string[] = []) {
   const calls: { method: string; path: string; body: unknown }[] = [];
-  const fetchFn = (async (url: RequestInfo | URL, init?: RequestInit) => {
+  const fetchFn = async (url: string, init: RequestInit) => {
     const u = new URL(String(url));
     const key = `${init?.method ?? "GET"} ${u.pathname}`;
     calls.push({ method: init?.method ?? "GET", path: u.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const r = routes[key];
     if (!r) return new Response(JSON.stringify({ error: `stub: no ${key}` }), { status: 404 });
     return new Response(JSON.stringify(r.json), { status: r.status ?? 200 });
-  }) as typeof fetch;
-  const { app } = createMcpApp({ actUrl: "http://act.test", publicUrl: "http://127.0.0.1:8792", token: TOKEN, originUrl: "https://accounts.test", bridgeToken: "", bridgeLabel: "test", roots, fetchFn });
-  return { app, calls };
+  };
+  const { app, oauth } = createMcpApp({ actUrl: "http://127.0.0.1:1", publicUrl: "http://127.0.0.1:8792", token: TOKEN, originUrl: "https://accounts.test", bridgeToken: "", bridgeLabel: "test", roots, fetchFn });
+  return { app, calls, oauth };
 }
 
 async function rpc(app: Hono, method: string, params?: unknown, token: string | null = TOKEN) {
@@ -105,13 +118,13 @@ describe("thread boundaries", () => {
       "POST /api/threads/t1/restore": { status: 400, json: { error: "unknown checkpoint" } },
       "POST /api/threads/t1/rewind": { json: { ok: true } },
     });
-    const r = await tool(app, "act_rewind", { threadId: "t1", seq: 1, text: "# retry" });
+    const r = await tool(app, "act_rewind", { confirm: true, threadId: "t1", seq: 1, text: "# retry" });
     expect(r.parsed.note).toContain("memory write");
     expect(calls[0]!.body).toMatchObject({ text: "\u200b# retry" });
-    const { json } = await rpcJson(app, "tools/call", { name: "act_rewind", arguments: { threadId: "t1", seq: 0, text: "x" } });
+    const { json } = await rpcJson(app, "tools/call", { name: "act_rewind", arguments: { confirm: true, threadId: "t1", seq: 0, text: "x" } });
     const bad = (json as { result: { isError: boolean; content: { text: string }[] } }).result;
     expect(bad.isError).toBe(true);
-    const restore = await tool(app, "act_restore", { threadId: "t1", checkpoint: "nope" });
+    const restore = await tool(app, "act_restore", { confirm: true, threadId: "t1", checkpoint: "nope" });
     expect(restore.isError).toBe(true);
   });
 
@@ -119,7 +132,8 @@ describe("thread boundaries", () => {
     const { app } = setup({ "POST /api/threads/t1/answers": { status: 409, json: { error: "stale answer" } } });
     const r = await tool(app, "act_answer", { threadId: "t1", callId: "old" });
     expect(r.isError).toBe(true);
-    expect(r.parsed.error).toContain("stale answer");
+    expect(r.parsed.error).toContain("409");
+    expect(r.parsed.error).not.toContain("stale answer");
   });
 });
 
@@ -213,4 +227,72 @@ describe("naming", () => {
     const cfgp = await tool(app, "act_configure_project", { projectId: "p1", mode: "plan" });
     noSnake(cfgp.parsed);
   });
+});
+
+test("destructive calls require confirmation and never turn an empty task id into cancel-all", async () => {
+  const { app, calls } = setup({ "DELETE /api/threads/t1": { json: { ok: true } } });
+  for (const [name, args] of [
+    ["act_delete_thread", { threadId: "t1" }],
+    ["act_delete_project", { projectId: "p1" }],
+    ["act_restore", { threadId: "t1", checkpoint: "abc" }],
+    ["act_rewind", { threadId: "t1", seq: 1, text: "new" }],
+    ["act_stop", { threadId: "t1" }],
+    ["act_cancel_task", { threadId: "t1" }],
+    ["act_cancel_task", { threadId: "t1", taskId: "", confirm: true }],
+    ["act_delete_thread", { threadId: "..", confirm: true }],
+  ] as const) {
+    const { json } = await rpcJson(app, "tools/call", { name, arguments: args });
+    expect(json).toMatchObject({ result: { isError: true } });
+    expect(calls).toHaveLength(0);
+  }
+  expect((await tool(app, "act_delete_thread", { threadId: "t1", confirm: true })).parsed.ok).toBe(true);
+  expect(calls).toHaveLength(1);
+});
+
+test("tool errors expose status but not upstream diagnostics", async () => {
+  const { app } = setup({ "GET /api/projects": { status: 500, json: { error: "sensitive diagnostic" } } });
+  const result = await tool(app, "act_projects", {});
+  expect(result.isError).toBe(true);
+  expect(result.parsed.error).toContain("500");
+  expect(result.parsed.error).not.toContain("sensitive diagnostic");
+});
+
+test("Act accepts only local targets and limits decoded responses without following redirects", async () => {
+  let options: RequestInit | undefined;
+  const local = new ActClient("http://127.0.0.1:1", async (_url, init) => {
+    options = init;
+    return Response.json({ content: "x".repeat(8 * 1024 * 1024) });
+  });
+  await expect(local.health()).rejects.toMatchObject({ status: 502 });
+  expect(options?.redirect).toBe("manual");
+  expect(options?.signal).toBeInstanceOf(AbortSignal);
+  for (const url of ["https://remote.test", "http://user@localhost", "http://localhost/?next="]) {
+    expect(() => new ActClient(url)).toThrow();
+  }
+});
+
+test("a scoped access token cannot use a hidden tool even with confirmation", async () => {
+  const { app, oauth, calls } = setup({});
+  const { accessToken } = oauth.mintTokens("client", "mcp", "grant");
+  oauth.grantScopes.set("grant", ["act_models"]);
+  const { json } = await rpcJson(app, "tools/call", {
+    name: "act_delete_thread", arguments: { threadId: "t1", confirm: true },
+  }, accessToken);
+  expect(json).toMatchObject({ result: { isError: true } });
+  expect(calls).toHaveLength(0);
+});
+
+test("disconnect cancels a pending Act response without returning the abort reason", async () => {
+  const request = new AbortController();
+  const reading = Promise.withResolvers<void>();
+  let cancelled = false;
+  const client = new ActClient("http://127.0.0.1:1", async () => new Response(new ReadableStream({
+    pull() { reading.resolve(); },
+    cancel() { cancelled = true; },
+  })), request.signal);
+  const pending = client.health();
+  await reading.promise;
+  request.abort(new Error("private diagnostic"));
+  await expect(pending).rejects.toMatchObject({ status: 504, message: "Act request interrupted" });
+  expect(cancelled).toBe(true);
 });

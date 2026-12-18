@@ -28,9 +28,11 @@ export function defaultStateDirectory(env: NodeJS.ProcessEnv) {
   return join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "boat-mcp");
 }
 
-function checkOwner(stat: Stats, directory: boolean) {
+function checkOwner(stat: Stats, directory: boolean, optional = false) {
+  if (optional && stat.isFile() && stat.nlink === 0) return false;
   const validType = directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1;
   if (!validType || stat.uid !== process.getuid?.()) throw new BoatError("state_unavailable");
+  return true;
 }
 
 const sidecarSuffixes = ["-wal", "-shm", "-journal"];
@@ -41,7 +43,7 @@ function enforcePrivate(path: string, options: { directory?: boolean; created?: 
     (directory ? constants.O_DIRECTORY : 0);
   let file: number;
   try {
-    checkOwner(lstatSync(path), directory);
+    if (!checkOwner(lstatSync(path), directory, optional)) return false;
     file = openSync(path, flags);
   } catch (error) {
     if (optional && row(error).code === "ENOENT") return false;
@@ -49,7 +51,7 @@ function enforcePrivate(path: string, options: { directory?: boolean; created?: 
   }
   try {
     const stat = fstatSync(file);
-    checkOwner(stat, directory);
+    if (!checkOwner(stat, directory, optional)) return false;
     if (created) fchmodSync(file, directory ? 0o700 : 0o600);
     else if ((stat.mode & 0o077) !== 0) throw new BoatError("state_unavailable");
     return true;

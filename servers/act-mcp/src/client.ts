@@ -1,15 +1,12 @@
+import { checkedOrigin, readJson } from "./http.js";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const CLIENT_HEADER = "x-act-client";
 const SESSION_HEADER = "x-act-session";
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
-function sessionHeaders(baseUrl: string): Record<string, string> {
-  let host: string;
-  try { host = new URL(baseUrl).hostname; } catch { return {}; }
-  if (!LOOPBACK.has(host)) return {};
+function sessionHeaders(): Record<string, string> {
   const home = process.env.ACT_HOME?.trim() || join(homedir(), ".act");
   try {
     const secret = readFileSync(join(home, "app-session.key"), "utf8").trim();
@@ -92,27 +89,47 @@ export interface ModelRow {
   [k: string]: unknown;
 }
 
-export type FetchFn = typeof fetch;
+export type FetchFn = (url: string, init: RequestInit) => Promise<Response>;
 
 export class ActClient {
+  private readonly baseUrl: string;
+
   constructor(
-    private baseUrl: string,
+    baseUrl: string,
     private fetchFn: FetchFn = fetch,
-  ) {}
+    private cancellation?: AbortSignal,
+  ) {
+    this.baseUrl = checkedOrigin(baseUrl, true);
+  }
 
   private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        [CLIENT_HEADER]: "mcp",
-        ...sessionHeaders(this.baseUrl),
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    if (!res.ok) throw new ActError(res.status, data?.error ?? `act ${method} ${path}: ${res.status}`);
-    return data as T;
+    if (path.split("/").some(part => part === "." || part === "..")) throw new ActError(400, "Invalid id");
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = this.cancellation ? AbortSignal.any([deadline, this.cancellation]) : deadline;
+    try {
+      signal.throwIfAborted();
+      const options = {
+        method, signal, redirect: "manual" as const, proxy: false as const, verbose: false,
+        headers: {
+          [CLIENT_HEADER]: "mcp",
+          ...sessionHeaders(),
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      };
+      const res = await this.fetchFn(this.baseUrl + path, options);
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        throw new ActError(res.status, "Act rejected the request");
+      }
+      const data = await readJson(res, 8 * 1024 * 1024, signal);
+      if (!data || typeof data !== "object") throw new ActError(502, "Invalid Act response");
+      return data as T;
+    } catch (error) {
+      if (signal.aborted) throw new ActError(504, "Act request interrupted");
+      if (error instanceof ActError) throw error;
+      throw new ActError(502, "Act request failed");
+    }
   }
 
   health(): Promise<{ busy: boolean; memoryPending: number }> {

@@ -8,8 +8,9 @@ function defaultTokenFile(env: Record<string, string | undefined>, home = homedi
   return join(base, "act", "mcp-token");
 }
 
-export interface Bearer {
+interface Bearer {
   token: string | null;
+
   error: string | null;
 }
 

@@ -946,3 +946,20 @@ describe("Boat MCP stdio", () => {
     expect(seen).toHaveLength(0);
   }, 20_000);
 });
+
+test("an interrupted error body reports the deadline rather than a false authorization refusal", async () => {
+  override = () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("{")); },
+  }), { status: 403 });
+  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    import { BoatClient } from "./src/boat-client";
+    const client = new BoatClient(process.env, new AbortController().signal);
+    await client.request("/limits", { timeoutMs: 500 }).catch(error => console.log(error.code));
+  `], {
+    cwd, stdout: "pipe",
+    env: { NODE_ENV: "test", BOAT_API_BASE_URL: base, BOAT_API_KEY: apiKey },
+  });
+  expect((await new Response(child.stdout).text()).trim()).toBe("upstream_timeout");
+  expect(await child.exited).toBe(0);
+  expect(seen).toHaveLength(1);
+});

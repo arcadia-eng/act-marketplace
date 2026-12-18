@@ -1,3 +1,5 @@
+import { checkedOrigin, readJson } from "./http.js";
+import { bodyLimit } from "hono/body-limit";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -14,7 +16,6 @@ const TOKEN_TTL_MS = ACCESS_TOKEN_TTL_SEC * 1000;
 export const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
-/** Constant-time string equality (hashes first so lengths never leak). */
 export function secretsEqual(a: string, b: string): boolean {
   const da = createHash("sha256").update(a, "utf8").digest();
   const db = createHash("sha256").update(b, "utf8").digest();
@@ -26,24 +27,12 @@ interface Code { clientId: string; redirectUri: string; challenge: string; scope
 interface Token { exp: number; grantId: string }
 interface PendingConsent { clientId: string; redirectUri: string; scope: string; state: string; challenge: string; exp: number }
 
-/** Minted registration ids: `c_` + base64url(rand(12)): the only id shape a durable file may carry. */
 const CLIENT_ID_RE = /^c_[A-Za-z0-9_-]{16}$/;
 
 export interface OAuthStoreOptions {
-  /**
-   * Durable store for dynamic client registrations (JSON, atomic rename,
-   * own file 0600; missing parent dirs are created 0700, existing ones
-   * keep their permissions). Unset: clients are process memory and a
-   * restart forgets every registration.
-   */
   clientsFile?: string;
 }
 
-/**
- * Strict reload of one persisted record: the file re-passes registration's
- * own rules plus the minted id shape, so a hand-edited store can't smuggle
- * in a redirect or an id the endpoint would never have issued.
- */
 function persistedClient(rec: unknown): Client | null {
   if (!rec || typeof rec !== "object") return null;
   const r = rec as Record<string, unknown>;
@@ -54,12 +43,6 @@ function persistedClient(rec: unknown): Client | null {
   return { id: r.client_id, redirectUris: uris as string[], name: r.client_name };
 }
 
-/**
- * Atomic private write: a sibling temp file at 0600 is fsynced and renamed
- * over the target, so a crash or concurrent reader sees the old file or the
- * new one: never a torn client registry. Only the file is ours: missing
- * parent dirs are created 0700 but an existing dir keeps its permissions.
- */
 function writeClientsFile(file: string, clients: Client[]): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
@@ -76,25 +59,19 @@ function writeClientsFile(file: string, clients: Client[]): void {
     fd = undefined;
     renameSync(tmp, file);
   } catch (e) {
-    if (fd !== undefined) try { closeSync(fd); } catch { /* already failing */ }
+    if (fd !== undefined) try { closeSync(fd); } catch {}
     rmSync(tmp, { force: true });
     throw e;
   }
 }
 
 export class OAuthStore {
+  readonly grantScopes = new Map<string, string[] | null>();
   clients = new Map<string, Client>();
   codes = new Map<string, Code>();
   access = new Map<string, Token>();
   refresh = new Map<string, { clientId: string; scope: string; exp: number; grantId: string }>();
-  /** Origin consent requests awaiting the browser's return, keyed by request id. */
   pending = new Map<string, PendingConsent>();
-  /**
-   * Why durable registrations are refused, or null when the store is
-   * healthy. Set when clientsFile exists but fails validation: the file is
-   * preserved byte-for-byte (never overwritten) and register() throws until
-   * an operator repairs or removes it.
-   */
   registrationError: string | null = null;
   readonly #clientsFile?: string;
 
@@ -103,26 +80,17 @@ export class OAuthStore {
     if (this.#clientsFile) this.#loadClients(this.#clientsFile);
   }
 
-  /**
-   * Load durable registrations under a strict contract: `{version: 1,
-   * clients: [...]}` where every record re-passes registration's own rules
-   * plus the minted id shape, and ids are unique. Any deviation marks the
-   * store unusable rather than trusting a partial read: the file stays on
-   * disk untouched, nothing is loaded, and durable registrations are
-   * refused until an operator fixes or removes it. A missing file is the
-   * normal first boot: empty and writable.
-   */
   #loadClients(file: string): void {
     const fail = (why: string) => {
       this.registrationError = `${file}: ${why}`;
-      console.error(`[mcp] durable client store unusable (${this.registrationError}): registrations refused until it is repaired or removed`);
+      console.error("[mcp] Client registry unavailable. Registration refused.");
     };
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(file, "utf8"));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
-      return fail(`unreadable or malformed (${e instanceof Error ? e.message : e})`);
+      return fail("unreadable or malformed");
     }
     const env = parsed as { version?: unknown; clients?: unknown };
     if (!env || typeof env !== "object" || env.version !== 1 || !Array.isArray(env.clients))
@@ -137,13 +105,6 @@ export class OAuthStore {
     for (const [id, c] of loaded) this.clients.set(id, c);
   }
 
-  /**
-   * Register a client. With a durable store the write lands BEFORE the map
-   * entry: a failed write leaves no phantom client and the caller sees the
-   * failure, instead of a 201 that silently dies on the next restart. An
-   * unusable store (registrationError) refuses outright: the file must be
-   * repaired by hand, never overwritten blind.
-   */
   register(redirectUris: string[], name = ""): Client {
     if (this.registrationError)
       throw new Error(`durable client store unusable: ${this.registrationError}`);
@@ -166,7 +127,6 @@ export class OAuthStore {
     this.pending.set(id, p);
   }
 
-  /** The pending request, live or gone (expired reads prune). Never consumes. */
   peekPending(id: string): PendingConsent | null {
     const p = this.pending.get(id);
     if (!p) return null;
@@ -201,7 +161,6 @@ export class OAuthStore {
     return { accessToken, refreshToken, expiresIn: TOKEN_TTL_MS / 1000 };
   }
 
-  /** Validate a refresh token without consuming it (the grant check runs first). */
   peekRefresh(refreshToken: string, clientId: string): { clientId: string; scope: string; grantId: string } | null {
     const r = this.refresh.get(refreshToken);
     if (!r) return null;
@@ -210,7 +169,6 @@ export class OAuthStore {
     return r;
   }
 
-  /** Refresh rotates: the old token dies whether or not the caller keeps it. Client binding is always enforced. */
   rotateRefresh(refreshToken: string, clientId: string): { accessToken: string; refreshToken: string; expiresIn: number } | null {
     const r = this.refresh.get(refreshToken);
     this.refresh.delete(refreshToken);
@@ -232,23 +190,13 @@ export class OAuthStore {
 }
 
 export interface OAuthConfig {
-  /** Public base URL Grok reaches (the tunnel URL). Falls back to local for tests. */
   publicUrl: string;
-  /** The raw Bearer fallback (local Inspector/tests): never shown to humans. */
   token: string;
-  /** The accounts origin (consent pages + server-to-server calls). */
   originUrl: string;
-  /** Bridge→origin credential. "" means consent is unavailable (local-dev only). */
   bridgeToken: string;
-  /** Which Mac this bridge reaches (shown on the consent screen + Sessions). */
   bridgeLabel: string;
   store?: OAuthStore;
-  /**
-   * Durable file for dynamic client registrations (see OAuthStoreOptions).
-   * Ignored when `store` is given: the store owns its own persistence.
-   */
   clientsFile?: string;
-  /** Server-to-server calls (tests route this at an in-process origin). */
   originFetch?: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
@@ -272,12 +220,11 @@ const redirectError = (uri: string, error: string, state: string | null) => {
   }
 };
 
-/** Registration-time redirect rule: https anywhere, http only loopback, never a fragment. */
 export function validRedirectUri(v: unknown): v is string {
   if (typeof v !== "string") return false;
   try {
     const u = new URL(v);
-    if (u.hash) return false;
+    if (u.username || u.password || v.includes("#")) return false;
     if (u.protocol === "https:") return true;
     return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
   } catch {
@@ -290,14 +237,45 @@ export function bearerToken(req: Request): string | null {
   return h?.startsWith("Bearer ") ? h.slice(7).trim() || null : null;
 }
 
+function validId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(id);
+}
+
+function grantScope(scope: unknown): string[] | null | undefined {
+  if (scope === null) return null;
+  if (Array.isArray(scope) && scope.length <= 64 && scope.every(t => typeof t === "string")) return scope;
+  return undefined;
+}
+
 export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
   const store = cfg.store ?? new OAuthStore({ clientsFile: cfg.clientsFile });
-  const base = cfg.publicUrl.replace(/\/$/, "");
-  const origin = cfg.originUrl.replace(/\/$/, "");
-  const callOrigin = cfg.originFetch ?? ((path: string, init?: RequestInit) => fetch(origin + path, init));
+  const base = checkedOrigin(cfg.publicUrl);
+  const origin = checkedOrigin(cfg.originUrl);
   const bridgeHeaders = {
     "content-type": "application/json",
     authorization: `Bearer ${cfg.bridgeToken}`,
+  };
+
+  const callOrigin = async (path: string, body: object, cancellation: AbortSignal) => {
+    const signal = AbortSignal.any([cancellation, AbortSignal.timeout(15_000)]);
+    const init = {
+      method: "POST", headers: bridgeHeaders, body: JSON.stringify(body),
+      redirect: "manual" as const, signal, verbose: false,
+    };
+    try {
+      signal.throwIfAborted();
+      const res = await (cfg.originFetch ? cfg.originFetch(path, init) : fetch(origin + path, init));
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        return { status: res.status, data: null };
+      }
+      const data = await readJson(res, 64 * 1024, signal) as {
+        request?: unknown; live?: unknown; grant?: { id?: unknown; toolScope?: unknown };
+      };
+      return { status: res.status, data };
+    } catch {
+      return { status: 503, data: null };
+    }
   };
 
   const metadata = {
@@ -310,9 +288,6 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
     scopes_supported: ["mcp"],
-    // Pre-auth branding a connector card can read (branding.ts):
-    // service_documentation is RFC 8414; logo_uri is OIDC client
-    // metadata reused as a forward-looking extension (ignored if unread).
     service_documentation: BRANDING.websiteUrl,
     logo_uri: `${base}${FAVICON_PNG_PATH}`,
   };
@@ -327,21 +302,18 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
   app.get("/.well-known/oauth-protected-resource", c => c.json(resourceMeta));
   app.get("/.well-known/oauth-protected-resource/mcp", c => c.json(resourceMeta));
 
-  app.post("/register", async c => {
+  app.post("/register", bodyLimit({ maxSize: 64 * 1024 }), async c => {
     const body = await c.req.json().catch(() => ({}));
-    const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter(validRedirectUri) : [];
+    const uris = Array.isArray(body?.redirect_uris) && body.redirect_uris.every(validRedirectUri) ? body.redirect_uris : [];
     if (!uris.length) return c.json({ error: "invalid_redirect_uri" }, 400);
     const name = typeof body.client_name === "string" ? body.client_name.trim().slice(0, 120) : "";
-    // A store whose durable file failed validation refuses rather than
-    // overwriting it: registration is unavailable until an operator repairs
-    // or removes the file (see OAuthStore.registrationError).
     if (store.registrationError)
       return c.json({ error: "temporarily_unavailable", error_description: "client registration is unavailable until the bridge's client store is repaired" }, 503);
     let client: Client;
     try {
       client = store.register(uris, name);
-    } catch (e) {
-      console.error(`[mcp] ${e instanceof Error ? e.message : e}`);
+    } catch {
+      console.error("[mcp] Could not persist registration");
       return c.json({ error: "server_error", error_description: "client registration could not be persisted" }, 500);
     }
     return c.json({
@@ -365,9 +337,6 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     method: url.searchParams.get("code_challenge_method") ?? "plain",
   });
 
-  // The authorize step keeps its Grok-facing shape (params in, code out via
-  // the redirect_uri) but the browser consents on the origin: open the
-  // request server-to-server, stash the round-trip, redirect the browser.
   app.get("/authorize", async c => {
     const p = authorizeParams(new URL(c.req.url));
     const client = store.clients.get(p.clientId);
@@ -380,21 +349,12 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     if (!cfg.bridgeToken || !origin)
       return c.html(errorPage("Account sign-in is not configured",
         "This bridge has no origin to consent against (ACT_MCP_BRIDGE_TOKEN / ACT_MCP_ORIGIN_URL)."), 503);
-    let requestId: string | null = null;
-    try {
-      const res = await callOrigin("/api/auth/mcp/requests", {
-        method: "POST", headers: bridgeHeaders,
-        body: JSON.stringify({
-          bridgeLabel: cfg.bridgeLabel, clientName: client.name,
-          redirectUri: p.redirectUri, callbackUrl: `${base}/consent/callback`, scope: "mcp",
-        }),
-      });
-      if (res.ok) requestId = ((await res.json()) as { request?: unknown }).request as string ?? null;
-      else console.error(`[mcp] origin consent request failed: HTTP ${res.status}`);
-    } catch (e) {
-      console.error(`[mcp] origin unreachable opening consent: ${e instanceof Error ? e.message : e}`);
-    }
-    if (!requestId || typeof requestId !== "string")
+    const { data } = await callOrigin("/api/auth/mcp/requests", {
+      bridgeLabel: cfg.bridgeLabel, clientName: client.name,
+      redirectUri: p.redirectUri, callbackUrl: `${base}/consent/callback`, scope: "mcp",
+    }, c.req.raw.signal);
+    const requestId = data?.request;
+    if (!validId(requestId))
       return c.html(errorPage("The account server didn't answer",
         "Act could not reach the account server to start sign-in. Check the connection and retry."), 502);
     store.savePending(requestId, {
@@ -404,10 +364,6 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     return c.redirect(`${origin}/api/auth/mcp/requests/${requestId}`, 302);
   });
 
-  // The browser's return hop: deny relays the OAuth error to the client,
-  // approve redeems the grant code server-to-server and mints the code Grok
-  // redeems. Failures keep the pending request (a refresh retries the
-  // redeem) except the terminal ones, which drop it.
   app.get("/consent/callback", async c => {
     const query = new URL(c.req.url).searchParams;
     const requestId = query.get("request") ?? "";
@@ -420,25 +376,19 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
       return redirectError(pending.redirectUri, error, pending.state || null);
     };
     const denied = query.get("error");
-    if (denied) return finishError(denied);
+    if (denied) return finishError("access_denied");
     const grant = query.get("grant") ?? "";
     if (!grant)
       return c.html(errorPage("This connection link is incomplete",
         "It carries neither an approval nor a denial."), 400);
-    let grantId: string | null = null;
-    try {
-      const res = await callOrigin(`/api/auth/mcp/requests/${encodeURIComponent(requestId)}/redeem`, {
-        method: "POST", headers: bridgeHeaders, body: JSON.stringify({ grant }),
-      });
-      if (res.ok) grantId = ((await res.json()) as { grant?: { id?: unknown } }).grant?.id as string ?? null;
-      else console.error(`[mcp] origin grant redeem failed: HTTP ${res.status}`);
-    } catch (e) {
-      console.error(`[mcp] origin unreachable redeeming grant: ${e instanceof Error ? e.message : e}`);
-    }
-    if (!grantId || typeof grantId !== "string")
+    const { data } = await callOrigin(`/api/auth/mcp/requests/${requestId}/redeem`, { grant }, c.req.raw.signal);
+    const grantId = data?.grant?.id;
+    const tools = grantScope(data?.grant?.toolScope);
+    if (!validId(grantId) || tools === undefined)
       return c.html(errorPage("The approval didn't complete",
         "Act could not confirm the approval with the account server. Refresh to retry."), 502);
     store.dropPending(requestId);
+    store.grantScopes.set(grantId, tools);
     const code = store.mintCode(pending.clientId, pending.redirectUri, pending.challenge, pending.scope, grantId);
     const u = new URL(pending.redirectUri);
     u.searchParams.set("code", code);
@@ -446,7 +396,7 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     return Response.redirect(u.toString(), 302);
   });
 
-  app.post("/token", async c => {
+  app.post("/token", bodyLimit({ maxSize: 64 * 1024 }), async c => {
     const form = (await c.req.parseBody().catch(() => ({}))) as Record<string, unknown>;
     const get = (k: string) => typeof form[k] === "string" ? form[k] as string : "";
     const grant = get("grant_type");
@@ -462,28 +412,17 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
     if (grant === "refresh_token") {
       const live = store.peekRefresh(get("refresh_token"), get("client_id"));
       if (!live) return c.json({ error: "invalid_grant" }, 400);
-      if (live.grantId) {
-        // The revocation bound's enforcement point: a revoked grant refuses
-        // the refresh, so the connector dies with its live access token (at
-        // most ACCESS_TOKEN_TTL_SEC after Revoke). An unreachable origin is
-        // 503 WITHOUT consuming the refresh: a blip must not burn it.
-        let check: Response | null = null;
-        try {
-          check = await callOrigin(`/api/auth/mcp/grants/${encodeURIComponent(live.grantId)}/check`, {
-            method: "POST", headers: bridgeHeaders, body: "{}",
-          });
-        } catch (e) {
-          console.error(`[mcp] origin unreachable checking grant: ${e instanceof Error ? e.message : e}`);
-        }
-        if (!check) return c.json({ error: "temporarily_unavailable" }, 503);
-        if (check.status === 404 || check.status === 410) {
-          store.dropRefresh(get("refresh_token"));
-          return c.json({ error: "invalid_grant" }, 400);
-        }
-        if (!check.ok) return c.json({ error: "temporarily_unavailable" }, 503);
+      const { status, data } = await callOrigin(`/api/auth/mcp/grants/${live.grantId}/check`, {}, c.req.raw.signal);
+      if (status === 404 || status === 410) {
+        store.dropRefresh(get("refresh_token"));
+        return c.json({ error: "invalid_grant" }, 400);
       }
+      const tools = grantScope(data?.grant?.toolScope);
+      if (data?.live !== true || data.grant?.id !== live.grantId || tools === undefined)
+        return c.json({ error: "temporarily_unavailable" }, 503);
       const t = store.rotateRefresh(get("refresh_token"), get("client_id"));
       if (!t) return c.json({ error: "invalid_grant" }, 400);
+      store.grantScopes.set(live.grantId, tools);
       return c.json({
         access_token: t.accessToken, token_type: "Bearer", expires_in: t.expiresIn,
         refresh_token: t.refreshToken, scope: live.scope,
@@ -495,9 +434,7 @@ export function installOAuth(app: Hono, cfg: OAuthConfig): OAuthStore {
   return store;
 }
 
-/** Bearer check for /mcp: minted access token or the raw operator token. */
 export function authorized(req: Request, store: OAuthStore, token: string): boolean {
   const t = bearerToken(req);
-  // constant-time like before: this runs on every request, remotely reachable
   return !!t && (secretsEqual(t, token) || store.validAccess(t));
 }

@@ -20,10 +20,12 @@ describe("listings feed", () => {
   });
 
   test("a github plugin listing with a mutable tag ref fails", () => {
-    const tagged = mutated(l => {
-      (l.source as Record<string, unknown>).ref = "boat-v1.0.0";
-    }, "boat");
-    expect(validateListings(tagged, pkg.version).join("\n")).toMatch(/40-char commit SHA/);
+    for (const ref of ["boat-v1.0.0", "main", "0".repeat(40), "a".repeat(39)]) {
+      const tagged = mutated(l => {
+        (l.source as Record<string, unknown>).ref = ref;
+      }, "boat");
+      expect(validateListings(tagged, pkg.version).join("\n")).toMatch(/40-char commit SHA/);
+    }
   });
 
   test("the act-mcp listing is a general connector with per-host install targets", () => {

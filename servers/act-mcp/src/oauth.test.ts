@@ -59,7 +59,6 @@ function stubOrigin() {
       r.status = "redeemed";
       r.grantId = `mcp_${redeem[1]}`;
       grants.set(r.grantId, true);
-      // the real origin returns the grant with its toolScope (null = all tools)
       return Response.json({ grant: { id: r.grantId, toolScope: null } });
     }
     const check = /^\/api\/auth\/mcp\/grants\/([^/]+)\/check$/.exec(path);
@@ -102,7 +101,6 @@ const authorizeUrl = (clientId: string, redirectUri: string) => `/authorize?${ne
   scope: "mcp", state: "s1", code_challenge: challenge, code_challenge_method: "S256",
 })}`;
 
-/** The browser leg, minus the human: authorize → origin consent → callback → code. */
 async function consent(app: Hono, stub: ReturnType<typeof setup>["stub"], clientId: string, redirectUri: string) {
   const toOrigin = await app.request(authorizeUrl(clientId, redirectUri));
   expect(toOrigin.status).toBe(302);
@@ -162,7 +160,6 @@ describe("oauth flow", () => {
     const { client_id, redirectUri } = await register(app);
     const { requestId, code } = await consent(app, stub, client_id, redirectUri);
 
-    // the bridge told the origin who is asking and where the browser returns
     expect(stub.creates).toHaveLength(1);
     expect(stub.creates[0]).toMatchObject({
       bridgeLabel: "Test Mac", clientName: "Grok",
@@ -178,7 +175,6 @@ describe("oauth flow", () => {
     expect(ACCESS_TOKEN_TTL_SEC).toBe(300); // the documented revocation bound
     expect(store.validAccess(t.access_token)).toBe(true);
 
-    // minted token authorizes; refresh revalidates the grant, then rotates
     const req = new Request("https://tunnel.example.com/mcp", { headers: { authorization: `Bearer ${t.access_token}` } });
     expect(authorized(req, store, TOKEN)).toBe(true);
     const ref = await refresh(app, t.refresh_token, client_id);
@@ -186,11 +182,9 @@ describe("oauth flow", () => {
     expect(stub.checks).toEqual(["mcp_mreq_1"]);
     const rj = await ref.json() as { access_token: string; refresh_token: string };
     expect(store.validAccess(rj.access_token)).toBe(true);
-    // rotation: the spent refresh token is dead, the new one lives
     expect((await refresh(app, t.refresh_token, client_id)).status).toBe(400);
     const next = await refresh(app, rj.refresh_token, client_id);
     expect(next.status).toBe(200);
-    // binding: a live token with no client_id is still refused (and preserved)
     const live = (await next.json() as { refresh_token: string }).refresh_token;
     const anon = new URLSearchParams({ grant_type: "refresh_token", refresh_token: live });
     expect((await app.request("/token", {
@@ -208,13 +202,10 @@ describe("oauth flow", () => {
     };
     stub.revokeGrant("mcp_mreq_1");
 
-    // refresh dies immediately, and the spent token stays dead
     expect((await refresh(app, t.refresh_token, client_id)).status).toBe(400);
     expect((await refresh(app, t.refresh_token, client_id)).status).toBe(400);
-    // the live access token still authorizes: the bound is its TTL, not zero
     const req = new Request("https://tunnel.example.com/mcp", { headers: { authorization: `Bearer ${t.access_token}` } });
     expect(authorized(req, store, TOKEN)).toBe(true);
-    // …and nothing else: past expiry the connector is dead until fresh consent
     store.access.get(t.access_token)!.exp = Date.now() - 1;
     expect(authorized(req, store, TOKEN)).toBe(false);
   });
@@ -284,7 +275,7 @@ describe("oauth flow", () => {
 
   test("registration refuses non-https, fragments and garbage redirects", async () => {
     const { app } = setup();
-    for (const u of ["http://evil.example/cb", "https://ok.example/cb#frag", "not a url", "javascript:alert(1)"]) {
+    for (const u of ["http://evil.example/cb", "https://ok.example/cb#frag", "https://user@ok.example/cb", "not a url", "javascript:alert(1)"]) {
       const res = await app.request("/register", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ redirect_uris: [u] }),
@@ -411,7 +402,6 @@ describe("durable client registrations", () => {
       expect((await redeem(second.app, unusedCode, client_id, redirectUri)).status).toBe(400);
       expect((await second.app.request(`/consent/callback?request=${pendingId}&grant=x`)).status).toBe(410);
 
-      // The consumer reuses its saved registration: no second DCR is needed.
       const auth = await fetch(url + authorizeUrl(client_id, redirectUri), { redirect: "manual" });
       expect(auth.status).toBe(302);
       const requestId = new URL(auth.headers.get("location")!).pathname.split("/").at(-1)!;
@@ -479,7 +469,6 @@ describe("durable client registrations", () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-write-fail-"));
     const file = join(dir, "clients.json");
     try {
-      // Missing at boot, then a directory takes its place: rename must fail.
       const { app, store } = setup(file);
       mkdirSync(file);
       const r = await app.request("/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://grok.com/callback"] }) });
@@ -507,4 +496,21 @@ describe("durable client registrations", () => {
       expect(new OAuthStore({ clientsFile: file }).clients.size).toBe(2);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+test("refresh requires a bounded, live response for the same grant and preserves retries", async () => {
+  const app = new Hono();
+  let reply: unknown;
+  const store = installOAuth(app, {
+    publicUrl: BASE, token: TOKEN, originUrl: ORIGIN, bridgeToken: BRIDGE, bridgeLabel: "test",
+    originFetch: async () => Response.json(reply),
+  });
+  const { refreshToken } = store.mintTokens("client", "mcp", "grant");
+  const valid = { live: true, grant: { id: "grant", toolScope: [] } };
+  for (reply of [{}, { ...valid, live: false }, { live: true, grant: { id: "other", toolScope: null } },
+    { ...valid, extra: "x".repeat(100_000) }]) {
+    expect((await refresh(app, refreshToken, "client")).status).toBe(503);
+  }
+  reply = valid;
+  expect((await refresh(app, refreshToken, "client")).status).toBe(200);
 });

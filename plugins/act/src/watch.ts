@@ -25,14 +25,22 @@ export interface LaneSnap {
   question?: string;
   handoff?: boolean;
   lastReply?: string;
+
   replySeq?: number;
+
   lastStopReason?: string;
+
   openTodos?: { count: number; lastLine: string };
+
   shells?: readonly { id?: number | string; command?: string }[];
   watches?: readonly { id?: number | string; title?: string; until?: number }[];
+
   parked?: { until?: number; model?: string };
+
   replyCut?: boolean;
+
   landed?: { pr: number; merge?: string; at?: number };
+
   lane?: string;
   updatedAt?: number;
   asking?: { id: string; question: string; options?: string[]; to?: { kind: string; name: string } };
@@ -60,11 +68,16 @@ const incompleteHow = (stop: string | undefined): string => {
 };
 
 interface WatchExtras {
+
   runsAsking?: number;
   askTold?: boolean;
+
   crashResume?: string;
+
   resetsAt?: number;
+
   machine?: string;
+
   replyTold?: boolean;
 }
 
@@ -77,6 +90,7 @@ const errTail = (text?: string, chars = 240) => {
 const GIST_FIRST = 200;
 const GIST_CLOSING = 600;
 const OMITTED = /\n…\[\d+ chars omitted\]…\n/;
+
 const DECISION = /^[*_#>\s]*decision for the lead\s*:\s*(?:\*\*|__)?\s*/i;
 
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -92,7 +106,9 @@ function sentencesWithin(text: string, max: number): string {
 
 interface ReplyGist {
   first: string;
+
   closing: string;
+
   decision?: string;
 }
 
@@ -102,6 +118,7 @@ function replyGist(reply?: string): ReplyGist | null {
   const cut = OMITTED.exec(t);
   const head = cut ? t.slice(0, cut.index) : t;
   const paras = (cut ? t.slice(cut.index + cut[0].length) : t).split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+
   const at = cut && paras.length ? paras[0]!.search(/[.!?]\s/) : -1;
   if (at >= 0) paras[0] = paras[0]!.slice(at + 2).trim();
   const firstLine = (head.split("\n").map(l => l.trim()).find(Boolean) ?? "").replace(/^[#>*\s]+/, "").replace(/\*\*/g, "");
@@ -236,10 +253,14 @@ function markOpen(mark: string): boolean {
 }
 
 interface FleetStep {
+
   lines: string[];
+
   events: WatchEvent[];
   marks: Map<string, string>;
+
   open: number;
+
   answers: number;
 }
 
@@ -250,6 +271,7 @@ export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { ma
   let answers = 0;
   for (const row of rows) {
     const prev = before.get(row.threadId);
+
     const mark = row.live ? `${rowMark(row)}${replyPart(prev) ?? ""}` : rowMark(row);
     marks.set(row.threadId, mark);
     if (sameMark(prev, mark)) {
@@ -265,10 +287,12 @@ export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { ma
       if (ev) { events.push(ev); answers++; }
       continue;
     }
+
     if (rowWaitsForPlan(row)) { open++; if (ev) events.push(ev); continue; }
     if (rowSettledOnOwnWork(row)) { open++; if (ev) { events.push(ev); if (ev.kind === "asks") answers++; } continue; }
     const going = rowOpen(row);
     if (going) open++;
+
     if (ev && (!going || ev.kind === "asks")) { events.push(ev); if (ev.kind === "asks") answers++; }
   }
   if (x.complete !== false) {
@@ -394,9 +418,13 @@ export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], c
 export interface RunSnap {
   runId: string;
   name: string;
+
   state: string;
+
   asks: { title?: string }[];
+
   waiting?: { reason?: string; until?: number };
+
   agents?: { key: string; label: string; state: string; reason?: string; until?: number }[];
   error?: string | null;
   short?: { failed: number; notRun: string[] };
@@ -407,6 +435,7 @@ const RUN_ENDS = new Set(["completed", "failed", "stopped", "superseded"]);
 interface RunStep {
   line: string | null;
   mark: string;
+
   exit: boolean;
 }
 
@@ -452,6 +481,7 @@ export function runStep(snap: RunSnap, before: string | null, machine?: string):
   const prev = runMark(before);
   const news = agentNews(snap, prev?.agents ?? {});
   if (snap.state === "waiting") {
+
     if (prev !== null && prev.run === run) {
       if (news.length) return { line: `[act] ${at}: ${news.join("; ")}`, mark, exit: false };
       return { line: null, mark, exit: false };

@@ -92,18 +92,20 @@ export function checkPublicOneLine(
   label: "release notes" | "tag message" | "commit message" | "PR title",
   raw: string,
 ): string[] {
-  const trimmed = raw.replace(/(?:\r?\n)+$/, "");
-  if (trimmed.trim().length === 0) {
-    return [`${label} must be a non-empty single line`];
-  }
+  const line = raw.replace(/\r?\n$/, "");
+  if (!line.trim()) return [`${label} must be a non-empty single line`];
   const errors: string[] = [];
-  const [subject, ...rest] = trimmed.split(/\r?\n/);
+  const [subject, ...rest] = line.split(/[\r\n\u0085\u2028\u2029]/);
   if ([...subject!].length > 72) {
     errors.push(`${label} exceeds 72 characters (${[...subject!].length})`);
   }
-  if (rest.length > 0) {
-    errors.push(`${label} must be a single line (no body or line breaks)`);
+  if (rest.length) errors.push(`${label} must be a non-empty single line`);
+  const document = /\.(?:md|mdx|markdown|rst)\b|\b(?:internal|private)[ -]+(?:docs?|documentation|process|playbook|runbook)\b/i;
+  const path = /(?:^|[\s("'`])(?:~?\/|\.\.?\/|[a-z]:\\|docs\/)\S+/i;
+  if (document.test(line) || path.test(line) || /^\s*[-*•]\s/.test(line)) {
+    errors.push(`${label} must be a public summary without document or process references`);
   }
+  if (SECRET_PATTERNS.some(p => p.re.test(line))) errors.push(`${label} contains a credential pattern`);
   return errors;
 }
 
@@ -126,7 +128,7 @@ if (import.meta.main) {
   const oneLineFlags = [
     ["--release-notes", "release notes"],
     ["--tag-message", "tag message"],
-    ["--commit-message", "commit message"],
+    ["--commit-msg", "commit message"],
     ["--pr-title", "PR title"],
   ] as const;
   for (const [flag, label] of oneLineFlags) {
@@ -157,11 +159,13 @@ if (import.meta.main) {
     const beforePkg = JSON.parse(git(["show", `${base}:servers/act-mcp/package.json`])) as { version: string };
     const afterPkg = JSON.parse(git(["show", `${head}:servers/act-mcp/package.json`])) as { version: string };
     errors.push(...checkServerBump(changed, beforePkg.version, afterPkg.version));
-    const prCommits = git(["log", "--format=%B", "-z", `${base}..${head}`]).split("\0").filter(Boolean);
-    errors.push(...checkCommitMessages(prCommits));
+    const log = git(["log", "--format=%B", "-z", `${base}..${head}`]);
+    errors.push(...checkCommitMessages(log.split("\0").slice(0, -1)));
   } else if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
-    const headCommits = git(["log", "-1", "--format=%B", "-z", "HEAD"]).split("\0").filter(Boolean);
-    errors.push(...checkCommitMessages(headCommits));
+    const eventPath = process.env.GITHUB_EVENT_NAME === "push" && process.env.GITHUB_EVENT_PATH;
+    const event: { commits?: { message: string }[] } = eventPath ? JSON.parse(readFileSync(eventPath, "utf8")) : {};
+    const messages = event.commits?.map(commit => commit.message);
+    errors.push(...checkCommitMessages(messages?.length ? messages : [git(["log", "-1", "--format=format:%B", "HEAD"])]));
   }
 
   if (errors.length) {

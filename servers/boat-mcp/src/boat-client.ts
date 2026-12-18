@@ -243,10 +243,11 @@ export class BoatClient {
         const body = readJson(response, 32 * 1024);
         payload = command ? await body : await body.catch(() => ({}));
       }
+      signal.throwIfAborted();
     } catch (error) {
       if (command) throw new BoatError("command_outcome_unknown");
-      if (error instanceof BoatError) throw error;
       if (deadline.aborted) throw new BoatError("upstream_timeout");
+      if (error instanceof BoatError) throw error;
       throw new BoatError("upstream_unavailable");
     }
     if (proxyRejected) throw new BoatError(command ? "command_outcome_unknown" : "upstream_unavailable");

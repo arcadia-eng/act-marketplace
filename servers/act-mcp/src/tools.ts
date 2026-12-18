@@ -33,7 +33,7 @@ const call = async (fn: () => Promise<unknown>) => {
     return ok(await fn());
   } catch (e) {
     if (e instanceof ActError) return fail(`${e.message} (${e.status})`);
-    return fail(e instanceof Error ? e.message : `mcp: ${e}`);
+    return fail("Act could not complete the request.");
   }
 };
 
@@ -41,21 +41,12 @@ const canonical = (p: string) => canonicalPath(resolve(p));
 const underRoots = (ws: string, roots: string[]) =>
   roots.some(r => ws === r || ws.startsWith(`${r}/`));
 
-/**
- * A message starting with `#` is the harness memory shortcut (no model turn).
- * Grok means a turn, so a leading `#` is escaped with a zero-width space
- * (a plain space would not survive the server's trim), and the call notes it,
- * so the transcript never silently disagrees with what Grok sent.
- */
 function escapeMemoryShortcut(text: string): { text: string; note?: string } {
   if (/^\s*#/.test(text))
     return { text: `\u200b${text}`, note: "Leading # escaped (unescaped it would be a memory write, not a turn)." };
   return { text };
 }
 
-// Tool results are bounded but never cut silently: overlong strings and arrays
-// keep a marker naming the cut, and the entry tail keeps a cursor (lastSeq)
-// so the rest is one more check away.
 const MAX_STR = 2000;
 const MAX_ARR = 30;
 const MAX_CHECK_BYTES = 48_000;
@@ -75,9 +66,6 @@ function bound(v: unknown): unknown {
   return v;
 }
 
-// --- naming: the MCP surface speaks camelCase; the loopback API speaks
-// snake_case rows. Payload bodies keep engine vocabulary (tool args like
-// old_string stay snake_case) and provider usage blobs pass through untouched.
 function rename(o: Record<string, unknown>, map: Record<string, string>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...o };
   for (const [from, to] of Object.entries(map)) {
@@ -96,29 +84,22 @@ const camelThread = (t: ThreadOut) => rename(t, THREAD_KEYS);
 const camelProject = (p: ProjectOut) => rename(p, { created_at: "createdAt", updated_at: "updatedAt" });
 const camelModel = (m: ModelRow) => rename(m, { owned_by: "ownedBy" });
 
-// --- effort echo: the server clamps a level the model doesn't take (Max on
-// plain Spark runs at Extra high) without saying so. The bridge echoes what
-// was asked against what landed, plus the allowed ladder when they differ.
 interface EffortEcho { requested: string; applied: string; allowed?: string[] }
 async function effortEcho(client: ActClient, requested: string, applied: string | null, model?: string | null, projectId?: string): Promise<EffortEcho> {
   const echo: EffortEcho = { requested, applied: applied ?? requested };
   if (echo.applied === requested) return echo;
   let id = model ?? undefined;
   if (!id && projectId) {
-    try { id = (await client.projects()).projects.find(p => p.id === projectId)?.model; } catch { /* the ladder is advisory */ }
+    try { id = (await client.projects()).projects.find(p => p.id === projectId)?.model; } catch {}
   }
   if (!id) return echo;
   try {
-    // the full catalog, not the connected-only listing: a clamp can name a
-    // model the gate hides, and its ladder is still the truth to echo
     const row = (await client.models(true)).data.find(m => m.id === id);
     if (row?.efforts?.length) echo.allowed = row.efforts;
-  } catch { /* the ladder is advisory */ }
+  } catch {}
   return echo;
 }
 
-// --- tool scan: one pass over the snapshot's entries for the summary's tool
-// names and the status line's in-flight call. No extra reads.
 interface ToolCall { id: string; name: string; args: string; seq: number }
 function itemOf(e: EntryOut): Record<string, unknown> | undefined {
   const p = e.payload as Record<string, unknown> | null;
@@ -193,7 +174,7 @@ function toolPhrase(c: ToolCall): string {
   try {
     const p = JSON.parse(c.args || "{}") as unknown;
     if (p && typeof p === "object") args = p as Record<string, unknown>;
-  } catch { /* the model's bytes weren't JSON: the name still reads */ }
+  } catch {}
   const verb = TOOL_VERBS[c.name];
   if (!verb) return `${c.name} #${c.seq}`;
   const target = toolTarget(c.name, args);
@@ -216,8 +197,6 @@ function buildStatusLine(d: ThreadDetail): string {
   return `done: ${stop && typeof stop === "string" ? stop : "idle"}`;
 }
 
-// includeResults:false keeps the calls and drops what they returned: result
-// items hold their status and a pointer back to the full check.
 const RESULTS_OMITTED = "[result body omitted: re-check with includeResults (default true) for it]";
 function stripResults(payload: unknown): unknown {
   if (!payload || typeof payload !== "object") return payload;
@@ -255,7 +234,6 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     },
     { capabilities: { tools: {} } },
   );
-  // tools/list filters itself: a scoped client registers only its scope.
   const allow = opts.allowedTools == null ? null : new Set(opts.allowedTools);
   let registered = 0;
   const gate = ((name: string, ...rest: unknown[]) => {
@@ -293,10 +271,10 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     ({ provider }) => call(async () => {
       if (!provider) {
         const [muse, zai, chatgpt, devin] = await Promise.all([
-          client.providerUsage("muse").catch((e: unknown) => ({ error: String(e) })),
-          client.providerUsage("zai").catch((e: unknown) => ({ error: String(e) })),
-          client.providerUsage("chatgpt").catch((e: unknown) => ({ error: String(e) })),
-          client.devinStatus().catch((e: unknown) => ({ error: String(e) })),
+          client.providerUsage("muse").catch(() => ({ error: "unavailable" })),
+          client.providerUsage("zai").catch(() => ({ error: "unavailable" })),
+          client.providerUsage("chatgpt").catch(() => ({ error: "unavailable" })),
+          client.devinStatus().catch(() => ({ error: "unavailable" })),
         ]);
         return { muse, zai, chatgpt, devin };
       }
@@ -343,7 +321,7 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
       const projects = (await client.projects()).projects;
       if (!projectId) return projects.map(camelProject);
       const hit = projects.find(p => p.id === projectId);
-      if (!hit) throw new Error(`unknown project "${projectId}"`);
+      if (!hit) throw new ActError(404, "Unknown project");
       return camelProject(hit);
     }));
 
@@ -359,10 +337,10 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     ({ workspace, name, description, scratch, ...settings }) => call(async () => {
       let ws: string | undefined;
       if (workspace) {
-        if (!isAbsolute(workspace)) throw new Error("workspace must be an absolute path.");
+        if (!isAbsolute(workspace)) throw new ActError(400, "workspace must be an absolute path.");
         ws = canonical(workspace);
         if (!roots.length || !underRoots(ws, roots))
-          throw new Error(roots.length ? `workspace is outside the allowed roots: ${roots.join(", ")}` : "this server only creates scratch projects: omit workspace (or pass scratch: true), or delegate into an existing projectId.");
+          throw new ActError(403, roots.length ? "Workspace is outside the allowed roots." : "this server only creates scratch projects: omit workspace (or pass scratch: true), or delegate into an existing projectId.");
       }
       const project = (await client.createProject({
         ...(ws ? { workspace: ws, name: name ?? basename(resolve(workspace!)) } : {}),
@@ -400,8 +378,10 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
       };
     }));
 
+  const confirm = z.literal(true).describe("Set true only after the user confirms this action.");
+
   gate("act_delete_project", "Delete a project and all its chats. The workspace folder on disk is kept.",
-    { projectId: z.string().describe("The project id (from act_status, act_projects, or act_delegate).") },
+    { confirm, projectId: z.string().trim().min(1).describe("The project id (from act_status, act_projects, or act_delegate).") },
     ({ projectId }) => call(async () => client.deleteProject(projectId)));
 
   gate("act_delegate",
@@ -417,11 +397,11 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
       let pid = projectId;
       let projectModel: string | undefined;
       if (!pid) {
-        if (!workspace) throw new Error("delegate needs workspace or projectId: workspace creates/reuses a project, projectId reuses one.");
-        if (!isAbsolute(workspace)) throw new Error("workspace must be an absolute path.");
+        if (!workspace) throw new ActError(400, "delegate needs workspace or projectId: workspace creates/reuses a project, projectId reuses one.");
+        if (!isAbsolute(workspace)) throw new ActError(400, "workspace must be an absolute path.");
         const ws = canonical(workspace);
         if (!roots.length || !underRoots(ws, roots))
-          throw new Error(roots.length ? `workspace is outside the allowed roots: ${roots.join(", ")}` : "this server only delegates into existing projects: pass projectId from act_list.");
+          throw new ActError(403, roots.length ? "Workspace is outside the allowed roots." : "this server only delegates into existing projects: pass projectId from act_list.");
         const existing = (await client.projects()).projects.find(p => canonical(p.workspace) === ws);
         if (existing) {
           pid = existing.id;
@@ -501,7 +481,6 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
           olderHint: older > 0 ? `Pass beforeSeq: ${firstShown} with tail to page back over ${older} older entries.` : undefined,
           todos: d.todos, pendingQuestion: d.pendingQuestion, tasks: d.tasks, backgroundPending: d.backgroundPending,
         };
-        // the whole result stays under the cap: shrink the tail before sending a context bomb
         if (JSON.stringify(out).length <= MAX_CHECK_BYTES || n <= 1) {
           return n < (tail ?? 12)
             ? { ...out, shrunk: `Tail shrunk to ${n} to stay under ${MAX_CHECK_BYTES} bytes; page with beforeSeq/afterSeq.` }
@@ -523,13 +502,13 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     }));
 
   gate("act_stop", "Stop a chat's turn and its background runs; queued steering is dropped and a pending question is skipped. The chat keeps everything it did.",
-    { threadId: z.string().describe("The chat id: act_delegate's threadId, or a row from act_list.") },
+    { confirm, threadId: z.string().trim().min(1).describe("The chat id: act_delegate's threadId, or a row from act_list.") },
     ({ threadId }) => call(async () => client.stop(threadId)));
 
   gate("act_rewind",
     "Edit & resend: truncate the transcript at the start of seq's turn and run text as the replacement. With restoreFiles the workspace also resets to the earliest checkpoint in the cut span. Poll act_check: a new turn is running.",
     {
-      threadId: z.string().describe("The chat id: act_delegate's threadId, or a row from act_list."),
+      confirm, threadId: z.string().trim().min(1).describe("The chat id: act_delegate's threadId, or a row from act_list."),
       seq: z.number().int().min(1).describe("A user message seq from act_check: the turn holding it is cut."),
       text: z.string().min(1).max(1_000_000).describe("Replacement message to run on the kept prefix."),
       restoreFiles: z.boolean().optional().describe("Also reset workspace files to the cut span's earliest checkpoint."),
@@ -543,7 +522,7 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
   gate("act_restore",
     "Reset workspace files to a checkpoint this chat recorded (a turn entry's checkpoint in act_check), keeping the transcript. The todo list goes back too; memory stays.",
     {
-      threadId: z.string().describe("The chat id: act_delegate's threadId, or a row from act_list."),
+      confirm, threadId: z.string().trim().min(1).describe("The chat id: act_delegate's threadId, or a row from act_list."),
       checkpoint: z.string().min(1).describe("A checkpoint sha from this chat's turn entries."),
     },
     ({ threadId, checkpoint }) => call(async () => client.restore(threadId, checkpoint)));
@@ -588,7 +567,7 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
     }));
 
   gate("act_delete_thread", "Delete a chat and its transcript. A live turn is aborted; the workspace files are kept.",
-    { threadId: z.string().describe("The chat id: act_delegate's threadId, or a row from act_list.") },
+    { confirm, threadId: z.string().trim().min(1).describe("The chat id: act_delegate's threadId, or a row from act_list.") },
     ({ threadId }) => call(async () => client.deleteThread(threadId)));
 
   gate("act_tasks", "The chat's background Task runs: queued, running and finished, with steps and summaries.",
@@ -597,11 +576,15 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
 
   gate("act_cancel_task", "Cancel one background run, or every run on the chat when taskId is omitted. (act_stop also cancels all.)",
     {
-      threadId: z.string().describe("The chat id: act_delegate's threadId, or a row from act_list."),
-      taskId: z.string().optional().describe("A run id from act_tasks; omit to cancel every run on the chat."),
+      threadId: z.string().trim().min(1).describe("The chat id: act_delegate's threadId, or a row from act_list."),
+      taskId: z.string().trim().min(1).optional().describe("A run id from act_tasks. Omit only with confirm to cancel all runs."),
+      confirm: confirm.optional(),
     },
-    ({ threadId, taskId }) => call(async () =>
-      taskId ? client.cancelTask(threadId, taskId) : client.cancelTasks(threadId)));
+    ({ threadId, taskId, confirm }) => call(async () => {
+      if (taskId !== undefined) return client.cancelTask(threadId, taskId);
+      if (!confirm) throw new ActError(400, "Confirm cancellation of all tasks");
+      return client.cancelTasks(threadId);
+    }));
 
   gate("act_task_transcript", "A background run's transcript (the in-app preview): its recent steps as JSONL text, bounded to a 24KB tail. The run's summary is in act_tasks/check.",
     {

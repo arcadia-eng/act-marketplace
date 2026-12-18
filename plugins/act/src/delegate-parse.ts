@@ -97,7 +97,7 @@ function parseDelegateArgs(argv: readonly string[], cwd: string): DelegateParseR
 export async function resolveDelegatePlan(
   argv: readonly string[],
   cwd: string,
-  base = process.env.ACT_URL ?? LOCAL_APP_URL,
+  opts: { base?: string; probe?: (base: string) => Promise<boolean> } = {},
 ): Promise<DelegatePlanResult> {
   const parsed = parseDelegateArgs(argv, cwd);
   if (!parsed.ok) return parsed;
@@ -112,7 +112,9 @@ export async function resolveDelegatePlan(
       brief: parsed.brief,
     };
   }
-  const appUp = await probeApp(base);
+  const base = (opts.base ?? LOCAL_APP_URL).replace(/\/$/, "");
+  const probe = opts.probe ?? ((url: string) => probeApp(url));
+  const appUp = await probe(base);
   if (!appUp) {
     return {
       ok: true,
