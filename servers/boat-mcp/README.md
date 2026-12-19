@@ -1,6 +1,6 @@
 # Boat MCP
 
-Act runs this stdio server on macOS and Linux at `/opt/arcadia/boat/1.0.0/boat-mcp`. Initialize MCP before calling tools. Send one UTF-8 JSON-RPC message per line.
+Act runs this stdio server on macOS and Linux at `/opt/arcadia/boat/1.0.1/boat-mcp`. Initialize MCP before calling tools. Send one UTF-8 JSON-RPC message per line.
 
 ## Build and test
 

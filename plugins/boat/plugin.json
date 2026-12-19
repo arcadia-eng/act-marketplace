@@ -1,6 +1,6 @@
 {
   "name": "boat",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "displayName": "Boat",
   "description": "Manage Boat sandboxes and request Act workers.",
   "license": "MIT",
