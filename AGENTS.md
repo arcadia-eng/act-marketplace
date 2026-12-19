@@ -15,3 +15,7 @@
 
 ## Secrets & Security
 - Never commit tokens or paste `ACT_MCP_TOKEN`. Report vulnerabilities via GitHub Security tab, never public issues.
+
+## Arcadia skills
+
+Load matching skills from `~/projects/skills` before work: `arcadia-anti-bureaucracy`, `arcadia-do-it-now`, `arcadia-e2e`, `arcadia-fan-out`, `arcadia-harden`, `arcadia-hill-climb`, `arcadia-landing`, `arcadia-lean-out`, `arcadia-no-comments`, `arcadia-prove-it`, `arcadia-root-causes`, `arcadia-team-chat`, `arcadia-tests`, `arcadia-writing`.
