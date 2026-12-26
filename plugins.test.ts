@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash, createHmac } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { localFetch } from "./plugins/act/src/local";
+import { probeBridge } from "./plugins/act/src/local";
 
 const root = dirname(fileURLToPath(import.meta.url));
 
@@ -20,26 +20,27 @@ describe("claude code marketplace", () => {
   });
 });
 
-test("the local client signs the exact request and rejects an unverified answer", async () => {
-  const home = mkdtempSync(join(tmpdir(), "act-proof-"));
-  const secret = "local-test-key";
+test("bridge discovery does not send the local session to the listener", async () => {
+  const home = mkdtempSync(join(tmpdir(), "act-bridge-"));
+  const priorHome = process.env.ACT_HOME;
   try {
-    writeFileSync(join(home, "local-session.key"), secret);
-    const digest = createHash("sha256").update(secret).digest();
-    let signed = false;
-    const fetchFn = (async (_url, init) => {
-      const proof = new Headers(init?.headers).get("x-act-session-proof");
-      const [at, nonce, mac] = proof?.split(".") ?? [];
-      const hash = createHash("sha256").update("payload").digest("base64url");
-      signed = mac === createHmac("sha256", digest)
-        .update(["act-session/1", "localhost:1", "POST", "/check?q=1", at, nonce, hash].join("\n"))
-        .digest("base64url");
-      return new Response("{}", { headers: { "x-act-session-answer": "A".repeat(43) } });
-    }) as typeof fetch;
-    await expect(localFetch("http://localhost:1/check?q=1", { method: "POST", body: "payload" },
-      { env: { ACT_HOME: home }, fetchFn })).rejects.toThrow();
-    expect(signed).toBe(true);
+    process.env.ACT_HOME = home;
+    writeFileSync(join(home, "session.token"), randomBytes(32).toString("hex"), { mode: 0o600 });
+    const requests: { url: string; credentials: boolean }[] = [];
+    using bridge = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const credentials = request.headers.has("authorization") || request.headers.has("x-act-session");
+        requests.push({ url: request.url, credentials });
+        return Response.json({ service: "act-mcp" });
+      },
+    });
+    expect(await probeBridge(bridge.url.origin)).toBe(true);
+    expect(requests).toEqual([{ url: bridge.url.origin + "/health", credentials: false }]);
   } finally {
+    if (priorHome === undefined) delete process.env.ACT_HOME;
+    else process.env.ACT_HOME = priorHome;
     rmSync(home, { recursive: true, force: true });
   }
 });

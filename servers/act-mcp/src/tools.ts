@@ -52,10 +52,10 @@ const MAX_ARR = 30;
 const MAX_CHECK_BYTES = 48_000;
 const MAX_TRANSCRIPT_CHARS = 24_000;
 function bound(v: unknown): unknown {
-  if (typeof v === "string") return v.length > MAX_STR ? `${v.slice(0, MAX_STR)}…[truncated ${v.length - MAX_STR} chars]` : v;
+  if (typeof v === "string") return v.length > MAX_STR ? `${v.slice(0, MAX_STR)}...[truncated ${v.length - MAX_STR} chars]` : v;
   if (Array.isArray(v)) {
     const out = v.slice(0, MAX_ARR).map(bound);
-    if (v.length > MAX_ARR) out.push(`…[truncated ${v.length - MAX_ARR} items]`);
+    if (v.length > MAX_ARR) out.push(`...[truncated ${v.length - MAX_ARR} items]`);
     return out;
   }
   if (v && typeof v === "object") {
@@ -138,7 +138,7 @@ const TOOL_VERBS: Record<string, string> = {
   AskQuestion: "asking", CreatePlan: "writing plan", ReadLints: "reading lints",
   SwitchMode: "switching mode", SaveMemory: "saving memory",
 };
-const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s);
 function toolTarget(name: string, args: Record<string, unknown>): string | undefined {
   const s = (v: unknown) => (typeof v === "string" && v ? v : undefined);
   switch (name) {
@@ -597,7 +597,7 @@ export function buildMcpServer(client: ActClient, opts: ToolOptions): McpServer 
       const cut = t.text.length - MAX_TRANSCRIPT_CHARS;
       return {
         transcript: t.transcript,
-        text: `…[truncated ${cut} head chars; showing the most recent ${MAX_TRANSCRIPT_CHARS}]\n${t.text.slice(cut)}`,
+        text: `...[truncated ${cut} head chars; showing the most recent ${MAX_TRANSCRIPT_CHARS}]\n${t.text.slice(cut)}`,
         truncated: true,
       };
     }));

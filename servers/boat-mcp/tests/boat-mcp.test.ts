@@ -652,7 +652,7 @@ describe("Boat MCP stdio", () => {
     }
   });
 
-  test("refuses CI mutations when the owner or safety flags are missing or unsafe", async () => {
+  test("refuses CI mutations when the author or safety flags are missing or unsafe", async () => {
     const rpc = await new Stdio().open();
     expect((await rpc.tool("create_ci_sandbox", ci)).error).toBe(false);
     for (const fields of [

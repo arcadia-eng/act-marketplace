@@ -18,4 +18,4 @@
 
 ## Arcadia skills
 
-Load matching skills from `~/projects/skills` before work: `arcadia-anti-bureaucracy`, `arcadia-do-it-now`, `arcadia-e2e`, `arcadia-fan-out`, `arcadia-harden`, `arcadia-hill-climb`, `arcadia-landing`, `arcadia-lean-out`, `arcadia-no-comments`, `arcadia-prove-it`, `arcadia-root-causes`, `arcadia-team-chat`, `arcadia-tests`, `arcadia-writing`.
+Load the relevant skills before work: `arcadia-anti-bureaucracy`, `arcadia-do-it-now`, `arcadia-e2e`, `arcadia-fan-out`, `arcadia-harden`, `arcadia-hill-climb`, `arcadia-landing`, `arcadia-lean-out`, `arcadia-no-comments`, `arcadia-prove-it`, `arcadia-root-causes`, `arcadia-team-chat`, `arcadia-tests`, `arcadia-writing`.
