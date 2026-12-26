@@ -1,3 +1,7 @@
+import { isRow } from "./rows.js";
+import { sseDecoder } from "./watch.js";
+import { READ_SLACK_MS, WAIT_S } from "./watch-cli/wire.js";
+
 interface ForwardInput {
   mcpUrl: string;
   token: string | null;
@@ -14,19 +18,33 @@ function rpcError(id: unknown, message: string) {
   return { jsonrpc: "2.0", id: id ?? null, error: { code: -32000, message } };
 }
 
-function parseMcpBody(contentType: string, text: string): unknown | null {
-  const body = text.trim();
-  if (!body) return null;
-  if (contentType.includes("text/event-stream")) {
-    const data = body.split("\n")
-      .filter(l => l.startsWith("data:"))
-      .map(l => l.slice(5).trim())
-      .filter(l => l.length > 0 && l !== "[DONE]");
-    const last = data.at(-1);
-    if (!last) return null;
-    return JSON.parse(last) as unknown;
+function initialized(result: unknown): boolean {
+  return isRow(result) && typeof result.protocolVersion === "string" && !!result.protocolVersion && isRow(result.capabilities) &&
+    isRow(result.serverInfo) && typeof result.serverInfo.name === "string" && !!result.serverInfo.name &&
+    typeof result.serverInfo.version === "string" && !!result.serverInfo.version;
+}
+
+async function readReply(response: Response, id: unknown, initialize: boolean) {
+  if (!response.body) return null;
+  function match(data: string) {
+    const reply: unknown = JSON.parse(data);
+    if (!isRow(reply) || reply.jsonrpc !== "2.0" || reply.id !== id ||
+        ("result" in reply) === ("error" in reply) || ("result" in reply && (!response.ok || (initialize && !initialized(reply.result))))) return null;
+    return reply;
   }
-  return JSON.parse(body) as unknown;
+  if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
+    const body = (await response.text()).trim();
+    return body ? match(body) : null;
+  }
+  const decode = sseDecoder();
+  for await (const chunk of response.body) {
+    for (const data of decode(chunk)) {
+      if (data === "[DONE]") return null;
+      const reply = match(data);
+      if (reply) return reply;
+    }
+  }
+  return null;
 }
 
 function signInMessage(remote: boolean): string {
@@ -40,29 +58,44 @@ function unreachableMessage(mcpUrl: string, e: unknown): string {
   return `Act's MCP at ${mcpUrl} is not answering (${why}): Act is starting or not running. This connection stays up; call again once it is.`;
 }
 
+function rpcTimeoutMs(message: unknown): number {
+  const params = isRow(message) && message.method === "tools/call" ? message.params : null;
+  const args = isRow(params) && (params.name === "act_check" || params.name === "act_fleet") ? params.arguments : null;
+  const wait = isRow(args) ? args.waitSeconds : null;
+  const seconds = typeof wait === "number" && wait > WAIT_S ? Math.min(Math.ceil(wait), 600) : WAIT_S;
+  return seconds * 1000 + READ_SLACK_MS;
+}
+
 export async function forwardRpc(message: unknown, input: ForwardInput): Promise<ForwardResult> {
-  const id = message && typeof message === "object" && "id" in message ? message.id : null;
+  const id = isRow(message) ? message.id ?? null : null;
+  const initialize = isRow(message) && message.method === "initialize";
+  const { sessionId } = input;
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
   };
   if (input.token) headers.authorization = `Bearer ${input.token}`;
-  if (input.sessionId) headers["mcp-session-id"] = input.sessionId;
-  let res: Response;
+  if (sessionId && !initialize) headers["mcp-session-id"] = sessionId;
+  let res: Response | undefined;
   try {
-    res = await fetch(input.mcpUrl, { method: "POST", headers, body: JSON.stringify(message) });
+    res = await fetch(input.mcpUrl, {
+      method: "POST", redirect: "error", headers, body: JSON.stringify(message),
+      signal: AbortSignal.timeout(rpcTimeoutMs(message)),
+    });
+    if (res.status === 401 || id === null) {
+      await res.body?.cancel();
+      const response = res.status === 401 ? rpcError(id, signInMessage(input.mcpUrl.startsWith("https://"))) : null;
+      return { response, sessionId, status: res.status };
+    }
+    const response = await readReply(res, id, initialize)
+      ?? rpcError(id, `Act MCP returned no reply (HTTP ${res.status}).`);
+    const next = initialize && "result" in response ? res.headers.get("mcp-session-id") : sessionId;
+    return { response, sessionId: next, status: res.status };
   } catch (e) {
-    return { response: rpcError(id, unreachableMessage(input.mcpUrl, e)), sessionId: input.sessionId, status: 0 };
-  }
-  const sessionId = res.headers.get("mcp-session-id") ?? input.sessionId;
-  const text = await res.text();
-  if (res.status === 401) {
-    return { response: rpcError(id, signInMessage(input.mcpUrl.startsWith("https://"))), sessionId, status: 401 };
-  }
-  if (!text.trim()) return { response: null, sessionId, status: res.status };
-  try {
-    return { response: parseMcpBody(res.headers.get("content-type") ?? "", text), sessionId, status: res.status };
-  } catch {
-    return { response: rpcError(id, `Act MCP returned a body that was not JSON (HTTP ${res.status}).`), sessionId, status: res.status };
+    if (res && e instanceof SyntaxError) {
+      const response = rpcError(id, `Act MCP returned invalid JSON (HTTP ${res.status}).`);
+      return { response, sessionId, status: res.status };
+    }
+    return { response: rpcError(id, unreachableMessage(input.mcpUrl, e)), sessionId, status: 0 };
   }
 }

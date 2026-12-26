@@ -1,42 +1,14 @@
-interface MeterSnap {
-  label?: string;
-  leftPercent?: number;
-  exhausted?: boolean;
-}
-
-export interface ProviderSnap {
-  id: string;
-  name?: string;
-  connection: string;
-  plan?: string | null;
-  metered?: boolean;
-  meters?: MeterSnap[];
-  credential?: unknown;
-}
-
-export interface LaneSnap {
-  threadId: string;
-  title?: string;
-  state: string;
-  working?: boolean;
-  lane?: string | null;
-}
-
-export interface MachineSnap {
-  id: string;
-  name: string;
-  presence: string;
-  thisMachine?: boolean;
-  presenceDetail?: string | null;
-}
+import { failure } from "./local.js";
+import type { MachineSnap, ProviderSnap } from "./rows.js";
+import type { FleetRow } from "./watch.js";
 
 const WORKING = new Set(["running", "needs_input", "background", "compacting", "restoring"]);
 
-export function liveLanes(lanes: readonly LaneSnap[]): LaneSnap[] {
+export function liveLanes(lanes: readonly FleetRow[]): FleetRow[] {
   return lanes.filter(l => l.working || WORKING.has(l.state));
 }
 
-export function runningSegment(lanes: readonly LaneSnap[]): string {
+export function runningSegment(lanes: readonly FleetRow[]): string {
   const live = liveLanes(lanes);
   if (!live.length) return "";
   const needs = live.filter(l => l.state === "needs_input").length;
@@ -44,7 +16,7 @@ export function runningSegment(lanes: readonly LaneSnap[]): string {
   return needs ? `${base}, ${needs} need input` : base;
 }
 
-export function fleetLines(lanes: readonly LaneSnap[]): string[] {
+export function fleetLines(lanes: readonly FleetRow[]): string[] {
   const live = liveLanes(lanes);
   if (!live.length) return ["No Act chats are running."];
   return live.map(l => {
@@ -57,7 +29,7 @@ export function fleetLines(lanes: readonly LaneSnap[]): string[] {
 function machineLines(machines: readonly MachineSnap[]): string[] {
   if (!machines.length) return ["No machines reported."];
   return machines.map(m => {
-    const here = m.thisMachine ? " (this machine)" : "";
+    const here = m.current ? " (this machine)" : "";
     const detail = m.presenceDetail ? `: ${m.presenceDetail}` : "";
     return `- ${m.name}${here} ${m.presence}${detail}`;
   });
@@ -66,39 +38,39 @@ function machineLines(machines: readonly MachineSnap[]): string[] {
 function quotaLines(providers: readonly ProviderSnap[]): string[] {
   if (!providers.length) return ["No provider state."];
   return providers.map(p => {
-    const name = p.name ?? p.id;
     const plan = p.plan ? ` ${p.plan}` : "";
-    const windows = (p.meters ?? []).map(m => {
+    const windows = p.meters.map(m => {
       const label = m.label ?? "window";
       const left = typeof m.leftPercent === "number" ? `${Math.round(m.leftPercent)}% left` : "unread";
       return `${label} ${left}${m.exhausted ? " spent" : ""}`;
     });
     const meter = windows.length ? windows.join(", ") : (p.metered === false ? "unmetered" : "no windows");
-    return `- ${name} (${p.id}) ${p.connection}${plan}: ${meter}`;
+    return `- ${p.name} (${p.id}) ${p.connection}${plan}: ${meter}`;
   });
 }
 
 interface StatusInput {
   app: string;
-  lanes: readonly LaneSnap[];
-  machines: readonly MachineSnap[];
-  providers: readonly ProviderSnap[];
-  notes?: readonly string[];
+  lanes: PromiseSettledResult<readonly FleetRow[]>;
+  machines: PromiseSettledResult<readonly MachineSnap[]>;
+  providers: PromiseSettledResult<readonly ProviderSnap[]>;
+}
+
+function section<T>(result: PromiseSettledResult<T>, lines: (rows: T) => string[]) {
+  return result.status === "fulfilled" ? lines(result.value) : [failure(result.reason)];
 }
 
 export function renderStatus(input: StatusInput): string {
-  const parts = [
+  return [
     `Act at ${input.app}`,
     "",
     "Running",
-    ...fleetLines(input.lanes),
+    ...section(input.lanes, fleetLines),
     "",
     "Machines",
-    ...machineLines(input.machines),
+    ...section(input.machines, machineLines),
     "",
     "Quotas",
-    ...quotaLines(input.providers),
-  ];
-  if (input.notes?.length) parts.push("", ...input.notes);
-  return parts.join("\n");
+    ...section(input.providers, quotaLines),
+  ].join("\n");
 }

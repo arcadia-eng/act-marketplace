@@ -1,23 +1,23 @@
 import { randomBytes, createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writePrivateFile } from "./private-file.js";
 
-export interface StoredOAuth {
+interface StoredOAuth {
   mcpUrl: string;
   tokenEndpoint: string;
   clientId: string;
   redirectUri: string;
   accessToken?: string;
   refreshToken?: string;
-
   expiresAt?: number;
 }
 
-export function oauthPath(env: Record<string, string | undefined>, home = homedir()): string {
+export function oauthPath(env: Record<string, string | undefined>): string {
   if (env.ACT_MCP_OAUTH_FILE?.trim()) return env.ACT_MCP_OAUTH_FILE.trim();
   if (env.CLAUDE_PLUGIN_DATA?.trim()) return join(env.CLAUDE_PLUGIN_DATA.trim(), "oauth.json");
-  const base = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
+  const base = env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
   return join(base, "act", "claude-plugin-oauth.json");
 }
 
@@ -43,26 +43,36 @@ function readOAuthFile(path: string): StoredOAuth | null {
   try { return loadOAuth(readFileSync(path, "utf8")); } catch { return null; }
 }
 
-function oauthPaths(env: Record<string, string | undefined>, home = homedir()): string[] {
-  const first = oauthPath(env, home);
+function oauthPaths(env: Record<string, string | undefined>): string[] {
+  const first = oauthPath(env);
   if (env.ACT_MCP_OAUTH_FILE?.trim()) return [first];
-  const shared = oauthPath({ ...env, CLAUDE_PLUGIN_DATA: undefined }, home);
+  const shared = oauthPath({ ...env, CLAUDE_PLUGIN_DATA: undefined });
   return first === shared ? [first] : [first, shared];
 }
 
-export function findOAuth(env: Record<string, string | undefined>, home = homedir()): { path: string; stored: StoredOAuth } | null {
-  for (const path of oauthPaths(env, home)) {
+export async function remoteToken(env: NodeJS.ProcessEnv, mcpUrl: string, rejected?: string | null): Promise<string | null> {
+  for (const path of oauthPaths(env)) {
     const stored = readOAuthFile(path);
-    if (stored) return { path, stored };
+    if (!stored || stored.mcpUrl !== mcpUrl) continue;
+    if (stored.accessToken && stored.accessToken !== rejected && accessUsable(stored)) return stored.accessToken;
+    if (!stored.refreshToken) return null;
+    const next = await requestToken(stored, {
+      grant_type: "refresh_token",
+      refresh_token: stored.refreshToken,
+      client_id: stored.clientId,
+    });
+    try {
+      writeOAuthFile(path, next);
+    } catch {
+      console.error("act mcp: could not save the refreshed sign-in. Run /act:login before the next session.");
+    }
+    return next.accessToken;
   }
   return null;
 }
 
 export function writeOAuthFile(path: string, stored: StoredOAuth): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(stored), { mode: 0o600 });
-  renameSync(tmp, path);
+  writePrivateFile(path, JSON.stringify(stored));
 }
 
 export function pkcePair(verifier = randomBytes(32).toString("base64url")): { verifier: string; challenge: string } {
@@ -70,83 +80,47 @@ export function pkcePair(verifier = randomBytes(32).toString("base64url")): { ve
   return { verifier, challenge };
 }
 
-const SKEW_MS = 30_000;
-
-function accessUsable(stored: StoredOAuth, now = Date.now()): boolean {
-  if (!stored.accessToken) return false;
-  if (stored.expiresAt === undefined) return true;
-  return stored.expiresAt - now > SKEW_MS;
-}
-
-class OAuthError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "OAuthError";
-  }
+function accessUsable(stored: StoredOAuth): boolean {
+  return stored.expiresAt === undefined || stored.expiresAt - Date.now() > 30_000;
 }
 
 interface TokenJson {
   access_token?: unknown;
   refresh_token?: unknown;
   expires_in?: unknown;
-  error?: unknown;
 }
 
-function applyToken(stored: StoredOAuth, json: TokenJson, now: number): StoredOAuth {
-  if (typeof json.access_token !== "string" || !json.access_token) {
-    const err = typeof json.error === "string" ? json.error : "no access_token";
-    throw new OAuthError(`token request failed: ${err}`);
+async function requestToken(stored: StoredOAuth, fields: Record<string, string>) {
+  const res = await fetch(stored.tokenEndpoint, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams(fields),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const json = await res.json().catch(() => null) as TokenJson | null;
+  if (!res.ok || typeof json?.access_token !== "string" || !json.access_token) {
+    throw new Error("Token request failed (HTTP " + res.status + ").");
   }
+  const { expiresAt, ...client } = stored;
   return {
-    ...stored,
+    ...client,
     accessToken: json.access_token,
     ...(typeof json.refresh_token === "string" ? { refreshToken: json.refresh_token } : {}),
-    ...(typeof json.expires_in === "number" ? { expiresAt: now + json.expires_in * 1000 } : {}),
+    ...(typeof json.expires_in === "number" ? { expiresAt: Date.now() + json.expires_in * 1000 } : {}),
   };
 }
 
-async function postForm(url: string, body: URLSearchParams, fetchFn: typeof fetch): Promise<TokenJson> {
-  const res = await fetchFn(url, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-    body,
-  });
-  const json = (await res.json().catch(() => null)) as TokenJson | null;
-  if (!res.ok) {
-    const err = json && typeof json.error === "string" ? json.error : `HTTP ${res.status}`;
-    throw new OAuthError(`token request failed: ${err}`);
-  }
-  return json ?? {};
-}
-
-export async function refreshAccess(stored: StoredOAuth, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<StoredOAuth> {
-  if (!stored.refreshToken) throw new OAuthError("not signed in (no refresh token)");
-  const json = await postForm(stored.tokenEndpoint, new URLSearchParams({
-    grant_type: "refresh_token",
-    refresh_token: stored.refreshToken,
-    client_id: stored.clientId,
-  }), fetchFn);
-  return applyToken(stored, json, now);
-}
-
-export async function exchangeCode(
+export function exchangeCode(
   stored: Pick<StoredOAuth, "tokenEndpoint" | "clientId" | "redirectUri" | "mcpUrl">,
   code: string,
   verifier: string,
-  fetchFn: typeof fetch = fetch,
-  now = Date.now(),
 ): Promise<StoredOAuth> {
-  const json = await postForm(stored.tokenEndpoint, new URLSearchParams({
+  return requestToken(stored, {
     grant_type: "authorization_code",
     code,
     client_id: stored.clientId,
     redirect_uri: stored.redirectUri,
     code_verifier: verifier,
-  }), fetchFn);
-  return applyToken({ ...stored }, json, now);
-}
-
-export async function ensureAccess(stored: StoredOAuth, fetchFn: typeof fetch = fetch, now = Date.now()): Promise<StoredOAuth> {
-  if (accessUsable(stored, now)) return stored;
-  return refreshAccess(stored, fetchFn, now);
+  });
 }

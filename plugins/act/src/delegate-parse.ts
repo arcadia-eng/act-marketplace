@@ -1,5 +1,4 @@
-import { probeApp } from "./local.js";
-import { LOCAL_APP_URL } from "./target.js";
+import { failure, localClient, unavailable } from "./local.js";
 
 interface DelegateControls {
   model?: string;
@@ -25,9 +24,9 @@ type DelegatePlanResult =
       ok: true;
       mode: "bridged" | "direct";
       background: boolean;
-      appUp: boolean;
+      appUp?: boolean;
       monitorAllowed: boolean;
-      fallbackReason?: "local_app_down";
+      fallbackReason?: string;
       controls: DelegateControls;
       brief: string;
     }
@@ -94,46 +93,15 @@ function parseDelegateArgs(argv: readonly string[], cwd: string): DelegateParseR
   };
 }
 
-export async function resolveDelegatePlan(
-  argv: readonly string[],
-  cwd: string,
-  opts: { base?: string; probe?: (base: string) => Promise<boolean> } = {},
-): Promise<DelegatePlanResult> {
+export async function resolveDelegatePlan(argv: readonly string[], cwd: string): Promise<DelegatePlanResult> {
   const parsed = parseDelegateArgs(argv, cwd);
   if (!parsed.ok) return parsed;
-  if (parsed.mode !== "direct") {
-    return {
-      ok: true,
-      mode: "bridged",
-      background: parsed.background,
-      appUp: true,
-      monitorAllowed: false,
-      controls: parsed.controls,
-      brief: parsed.brief,
-    };
+  if (parsed.mode === "bridged") return { ...parsed, monitorAllowed: false };
+  try {
+    await (await localClient()).health();
+    return { ...parsed, appUp: true, monitorAllowed: true };
+  } catch (error) {
+    if (!unavailable(error)) return { ok: false, error: failure(error) };
+    return { ...parsed, mode: "bridged", monitorAllowed: false, fallbackReason: failure(error) };
   }
-  const base = (opts.base ?? LOCAL_APP_URL).replace(/\/$/, "");
-  const probe = opts.probe ?? ((url: string) => probeApp(url));
-  const appUp = await probe(base);
-  if (!appUp) {
-    return {
-      ok: true,
-      mode: "bridged",
-      background: false,
-      appUp: false,
-      monitorAllowed: false,
-      fallbackReason: "local_app_down",
-      controls: parsed.controls,
-      brief: parsed.brief,
-    };
-  }
-  return {
-    ok: true,
-    mode: "direct",
-    background: false,
-    appUp: true,
-    monitorAllowed: true,
-    controls: parsed.controls,
-    brief: parsed.brief,
-  };
 }

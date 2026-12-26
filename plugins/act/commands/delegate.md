@@ -22,5 +22,5 @@ If it exits 2, report its error and stop. Otherwise follow `mode` in its JSON ou
 ## Direct route (`mode: "direct"` and `monitorAllowed: true`)
 
 1. Call `act_delegate` with `brief` and `controls`.
-2. Arm `Monitor` with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/bun.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/watch.ts" --thread <threadId>`, `timeout_ms: 1740000`, `persistent: false`, and a description naming `threadId`.
+2. Arm `Monitor` with `sh "${CLAUDE_PLUGIN_ROOT}/scripts/bun.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/watch.ts" --thread <threadId>`, `timeout_ms: 1800000`, `persistent: false`, and a description naming `threadId`.
 3. Report `threadId` and `lane`. Do not loop `act_check`.

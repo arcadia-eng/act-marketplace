@@ -1,28 +1,22 @@
 #!/usr/bin/env bun
-// Sign this plugin in to the hosted Act MCP (OAuth, PKCE, loopback
-// redirect). In Claude Code it runs as /act:login, which hands it the
-// plugin data dir (CLAUDE_PLUGIN_DATA is not in the Bash tool's environment);
-// from a terminal the tokens go to ~/.config/act/claude-plugin-oauth.json,
-// which the MCP entry reads too. Mode 0600, never printed. The local app does
-// not need this: stdio and the local bridge use the machine's own Act.
 
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { exchangeCode, oauthPath, pkcePair, writeOAuthFile } from "../src/oauth.js";
-import { REMOTE_MCP_URL } from "../src/target.js";
+import { remoteMcpUrl } from "../src/target.js";
 
-const mcpUrl = (process.env.ACT_MCP_REMOTE_URL ?? REMOTE_MCP_URL).replace(/\/$/, "");
+const mcpUrl = remoteMcpUrl(process.env);
 const { origin, pathname } = new URL(mcpUrl);
-console.error(`login: ${mcpUrl} serves the Arcadia account that runs it. To reach your own machines, install the Act app or CLI on this machine instead: the plugin then uses it, with no sign-in.`);
+console.error(`login: ${mcpUrl} serves the Arcadia account that runs it. To reach your own machines, set ACT_ROOT to an Act checkout and use its bridge.`);
 const metaUrl = `${origin}/.well-known/oauth-authorization-server${pathname === "/" ? "" : pathname}`;
 
 function openBrowser(url: string) {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "ignore" });
+  if (Bun.which(cmd)) Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "ignore" }).unref();
 }
 
-const metaRes = await fetch(metaUrl, { headers: { accept: "application/json" } });
+const metaRes = await fetch(metaUrl, { signal: AbortSignal.timeout(30_000), headers: { accept: "application/json" } });
 if (!metaRes.ok) {
   console.error(`login: discovery failed (HTTP ${metaRes.status}) at ${metaUrl}`);
   process.exit(1);
@@ -47,6 +41,7 @@ const redirectUri = `http://127.0.0.1:${address.port}/callback`;
 
 const reg = await fetch(meta.registration_endpoint, {
   method: "POST",
+  signal: AbortSignal.timeout(30_000),
   headers: { "content-type": "application/json", accept: "application/json" },
   body: JSON.stringify({
     redirect_uris: [redirectUri],

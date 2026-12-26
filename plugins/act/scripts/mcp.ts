@@ -1,38 +1,22 @@
 #!/usr/bin/env bun
 
 import { createInterface } from "node:readline";
-import { findBridge, type Bridge } from "../src/bridge-path.js";
-import { probeApp, probeBridge } from "../src/local.js";
-import { ensureAccess, findOAuth, oauthPath, refreshAccess, writeOAuthFile, type StoredOAuth } from "../src/oauth.js";
+import { remoteToken } from "../src/oauth.js";
 import { forwardRpc } from "../src/proxy.js";
-import { chooseTarget, LOCAL_APP_URL, LOCAL_BRIDGE_ORIGIN, resolveTarget, type Target } from "../src/target.js";
+import { resolveTarget, type ProxyTarget } from "../src/target.js";
 import { readBearer } from "../src/token.js";
 
 const env = process.env;
 
-function starts(): string[] {
-  return [env.ACT_ROOT ?? "", env.CLAUDE_PLUGIN_ROOT ?? "", import.meta.dir, process.cwd()];
-}
-
-async function probe(): Promise<{ appUp: boolean; bridgeUp: boolean }> {
-  if (env.ACT_URL?.trim()) return { appUp: false, bridgeUp: false };
-  const [appUp, bridgeUp] = await Promise.all([
-    probeApp(LOCAL_APP_URL),
-    probeBridge(LOCAL_BRIDGE_ORIGIN),
-  ]);
-  return { appUp, bridgeUp };
-}
-
-async function runStdio(bridge: Bridge, actUrl: string): Promise<void> {
-  console.error(`act mcp: stdio bridge (${bridge.entry}) → ${actUrl}`);
-  const proc = Bun.spawn([bridge.bun, "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", bridge.entry], {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { ...env, ACT_URL: actUrl, ACT_MCP_VIA: env.ACT_MCP_VIA?.trim() || "Claude Code", ACT_MCP_CLIENT_ID: env.ACT_MCP_CLIENT_ID?.trim() || "claude-code" },
+function runStdio(entry: string, actUrl: string): void {
+  console.error(`act mcp: stdio bridge (${entry}) → ${actUrl || "local Act"}`);
+  const args = [process.execPath, "--no-env-file", "--config=/dev/null", "--tsconfig-override=/dev/null", entry];
+  process.execve!(process.execPath, args, {
+    ...env,
+    ACT_URL: actUrl,
+    ACT_MCP_VIA: env.ACT_MCP_VIA?.trim() || "Claude Code",
+    ACT_MCP_CLIENT_ID: env.ACT_MCP_CLIENT_ID?.trim() || "claude-code",
   });
-  const code = await proc.exited;
-  process.exit(code ?? 1);
 }
 
 function write(message: unknown) {
@@ -40,33 +24,24 @@ function write(message: unknown) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
-async function bearerFor(target: Target, stored: StoredOAuth | null, path: string): Promise<{ token: string | null; stored: StoredOAuth | null }> {
+async function bearerFor(target: ProxyTarget, rejected?: string | null) {
   if (target.mode === "http") {
     const read = readBearer(env);
     if (read.error) console.error(`act mcp: ${read.error}`);
     if (!read.token) console.error("act mcp: local bridge is up but no bearer was found. Set ACT_MCP_TOKEN. Nothing secret was printed.");
-    return { token: read.token, stored };
+    return read.token;
   }
-  if (target.mode !== "remote" || !stored) return { token: null, stored };
   try {
-    const next = await ensureAccess(stored);
-    if (next !== stored && next.accessToken !== stored.accessToken) {
-      try { writeOAuthFile(path, next); } catch {}
-    }
-    return { token: next.accessToken ?? null, stored: next };
-  } catch (e) {
-    console.error(`act mcp: ${e instanceof Error ? e.message : "could not refresh the remote sign-in"}`);
-    return { token: stored.accessToken ?? null, stored };
+    return await remoteToken(env, target.mcpUrl, rejected);
+  } catch {
+    console.error("act mcp: could not refresh the remote sign-in. Run /act:login.");
+    return null;
   }
 }
 
-async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
+async function proxy(target: ProxyTarget) {
   console.error(`act mcp: ${target.mode} → ${target.mcpUrl}`);
-  const found = target.mode === "remote" ? findOAuth(env) : null;
-  let path = found?.path ?? oauthPath(env);
-  let stored = found?.stored ?? null;
-  let auth = await bearerFor(target, stored, path);
-  stored = auth.stored;
+  let token = await bearerFor(target);
   let sessionId: string | null = null;
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
@@ -77,22 +52,10 @@ async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
       write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
       continue;
     }
-    let result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token: auth.token, sessionId });
-    const signedIn = result.status === 401 && target.mode === "remote" ? findOAuth(env) : null;
-    if (signedIn && signedIn.stored.accessToken !== stored?.accessToken) {
-      path = signedIn.path;
-      auth = await bearerFor(target, signedIn.stored, path);
-      stored = auth.stored;
-      result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token: auth.token, sessionId });
-    } else if (result.status === 401 && target.mode === "remote" && stored?.refreshToken) {
-      try {
-        stored = await refreshAccess(stored);
-        writeOAuthFile(path, stored);
-        auth = { token: stored.accessToken ?? null, stored };
-        result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token: auth.token, sessionId });
-      } catch (e) {
-        console.error(`act mcp: ${e instanceof Error ? e.message : "refresh failed"}`);
-      }
+    let result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token, sessionId });
+    if (result.status === 401 && target.mode === "remote") {
+      token = await bearerFor(target, token);
+      if (token) result = await forwardRpc(message, { mcpUrl: target.mcpUrl, token, sessionId });
     }
     sessionId = result.sessionId;
     const isRequest = !!message && typeof message === "object" && "id" in message;
@@ -100,21 +63,10 @@ async function proxy(target: Extract<Target, { mode: "http" | "remote" }>) {
   }
 }
 
-const bridge = env.ACT_MCP_REMOTE === "1" ? null : findBridge(starts());
-const probeResult = bridge || env.ACT_MCP_REMOTE === "1" ? null : await probe();
-const chosen = chooseTarget(env, probeResult);
-const resolved = resolveTarget(chosen, { stdioEntry: bridge?.entry ?? null, bridgeUp: probeResult?.bridgeUp ?? false });
-
+const resolved = await resolveTarget(env, [env.ACT_ROOT ?? "", env.CLAUDE_PLUGIN_ROOT ?? "", import.meta.dir, process.cwd()]);
 if (resolved.mode === "missing") {
   console.error(`act mcp: ${resolved.reason}`);
   process.exit(1);
 }
-if (resolved.mode === "stdio") {
-  if (!bridge) {
-    console.error("act mcp: stdio entry disappeared");
-    process.exit(1);
-  }
-  await runStdio(bridge, resolved.actUrl);
-} else {
-  await proxy(resolved);
-}
+if (resolved.mode === "stdio") runStdio(resolved.bridge, resolved.actUrl);
+else await proxy(resolved);

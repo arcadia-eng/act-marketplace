@@ -1,20 +1,14 @@
-interface SseEvent { data: string }
-
-export function takeSseEvents(buffer: string): { events: SseEvent[]; rest: string } {
-  const events: SseEvent[] = [];
-  let rest = buffer;
-  for (;;) {
-    const at = rest.indexOf("\n\n");
-    if (at < 0) break;
-    const block = rest.slice(0, at);
-    rest = rest.slice(at + 2);
-    const data = block.split("\n")
-      .filter(l => l.startsWith("data:"))
-      .map(l => l.slice(5).trimStart())
-      .join("\n");
-    if (data) events.push({ data });
-  }
-  return { events, rest };
+export function sseDecoder() {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  return (chunk: Uint8Array) => {
+    const blocks = (buffer + decoder.decode(chunk, { stream: true })).split(/\r?\n\r?\n/);
+    buffer = blocks.pop()!;
+    return blocks.map(block => block.split(/\r?\n/)
+      .filter(line => line.startsWith("data:"))
+      .map(line => line.slice(5).trimStart())
+      .join("\n")).filter(Boolean);
+  };
 }
 
 export interface LaneSnap {
@@ -36,8 +30,6 @@ export interface LaneSnap {
   watches?: readonly { id?: number | string; title?: string; until?: number }[];
 
   parked?: { until?: number; model?: string };
-
-  replyCut?: boolean;
 
   landed?: { pr: number; merge?: string; at?: number };
 
@@ -72,8 +64,6 @@ interface WatchExtras {
   runsAsking?: number;
   askTold?: boolean;
 
-  crashResume?: string;
-
   resetsAt?: number;
 
   machine?: string;
@@ -89,7 +79,7 @@ const errTail = (text?: string, chars = 240) => {
 
 const GIST_FIRST = 200;
 const GIST_CLOSING = 600;
-const OMITTED = /\n…\[\d+ chars omitted\]…\n/;
+const OMITTED = /\n\[\d+ chars omitted\]\n/;
 
 const DECISION = /^[*_#>\s]*decision for the lead\s*:\s*(?:\*\*|__)?\s*/i;
 
@@ -101,14 +91,12 @@ function sentencesWithin(text: string, max: number): string {
   const ends = [...t.matchAll(/[.!?](?=\s|$)/g)].map(m => m.index! + 1).filter(i => i <= max);
   if (ends.length) return t.slice(0, ends.at(-1));
   const space = t.lastIndexOf(" ", max - 1);
-  return `${t.slice(0, space > max / 2 ? space : max - 1)}…`;
+  return t.slice(0, space > max / 2 ? space : max);
 }
 
 interface ReplyGist {
   first: string;
-
   closing: string;
-
   decision?: string;
 }
 
@@ -131,8 +119,8 @@ function replyGist(reply?: string): ReplyGist | null {
 function gistTail(reply?: string): string {
   const g = replyGist(reply);
   if (!g) return "";
-  if (!g.first || g.closing.startsWith(g.first.replace(/…$/, ""))) return `: ${g.closing}`;
-  return `: ${g.first} … ${g.closing}`;
+  if (!g.first || g.closing.startsWith(g.first)) return `: ${g.closing}`;
+  return `: ${g.first} / ${g.closing}`;
 }
 
 type WatchKind =
@@ -141,7 +129,7 @@ type WatchKind =
 
 export interface WatchEvent { threadId: string; line: string; kind: WatchKind; machine?: string; lane?: string }
 
-const ownCut = (s: string): string => { const t = flat(s); return t.length > 80 ? `${t.slice(0, 79)}…` : t; };
+const ownCut = (s: string): string => { const t = flat(s); return t.slice(0, 80); };
 const ownParen = (bits: string[]): string => (bits.length ? ` (${bits.join(", ")})` : "");
 
 function ownWorkLine(lane: LaneSnap): string {
@@ -189,7 +177,7 @@ function watchEvent(threadId: string, lane: LaneSnap | null, x: WatchExtras = {}
     const how = lane.state === "done" ? "done" : `turn done (${lane.state})`;
     return say("asks", `${how}${lane.landed ? `, landed #${lane.landed.pr}` : ""}, asks: ${decision}`);
   }
-  if (lane.working || OPEN.has(lane.state)) return null;
+  if (lane.working || IN_FLIGHT.has(lane.state)) return null;
   if (lane.state === "quota") {
     const resets = x.resetsAt ? ` (resets ${isoMinute(x.resetsAt)})` : "";
     return say("quota", `quota${resets}${gistTail(lane.lastReply)}`);
@@ -239,7 +227,7 @@ export function rowMark(row: FleetRow): string {
 const REPLY_PART = /\+r\d+$/;
 const replyPart = (mark: string | undefined): string | undefined => mark ? REPLY_PART.exec(mark)?.[0] : undefined;
 
-export function sameMark(before: string | undefined, mark: string): boolean {
+function sameMark(before: string | undefined, mark: string): boolean {
   if (before === undefined) return false;
   return before === mark || (!replyPart(before) && before === mark.replace(REPLY_PART, ""));
 }
@@ -252,56 +240,30 @@ function markOpen(mark: string): boolean {
   return !SETTLED.has(state);
 }
 
-interface FleetStep {
-
-  lines: string[];
-
-  events: WatchEvent[];
-  marks: Map<string, string>;
-
-  open: number;
-
-  answers: number;
-}
-
-export function fleetStep(rows: FleetRow[], before: Map<string, string>, x: { machine?: string; complete?: boolean } = {}): FleetStep {
+export function fleetStep(rows: FleetRow[], before: Map<string, string>, machine?: string) {
   const marks = new Map<string, string>();
   const events: WatchEvent[] = [];
-  let open = 0;
   let answers = 0;
   for (const row of rows) {
     const prev = before.get(row.threadId);
 
     const mark = row.live ? `${rowMark(row)}${replyPart(prev) ?? ""}` : rowMark(row);
     marks.set(row.threadId, mark);
-    if (sameMark(prev, mark)) {
-      if (rowOpen(row)) open++;
-      continue;
-    }
+    if (sameMark(prev, mark)) continue;
     const replyTold = !!replyPart(mark) && replyPart(prev) === replyPart(mark);
     const askTold = !!row.asking && !!prev?.includes(`?${row.asking.id}`);
-    const got = watchEvent(row.threadId, row, { runsAsking: row.runsAsking, askTold, resetsAt: row.resetsAt, machine: x.machine, replyTold });
-    const ev = got ? { threadId: row.threadId, ...got } : null;
-    if (rowWaitsOnPerson(row)) {
-      open++;
-      if (ev) { events.push(ev); answers++; }
-      continue;
-    }
-
-    if (rowWaitsForPlan(row)) { open++; if (ev) events.push(ev); continue; }
-    if (rowSettledOnOwnWork(row)) { open++; if (ev) { events.push(ev); if (ev.kind === "asks") answers++; } continue; }
-    const going = rowOpen(row);
-    if (going) open++;
-
-    if (ev && (!going || ev.kind === "asks")) { events.push(ev); if (ev.kind === "asks") answers++; }
-  }
-  if (x.complete !== false) {
-    for (const [id, mark] of before) {
-      if (marks.has(id)) continue;
-      if (markOpen(mark)) events.push(goneEvent(id, x.machine));
+    const got = watchEvent(row.threadId, row, { runsAsking: row.runsAsking, askTold, resetsAt: row.resetsAt, machine, replyTold });
+    if (!got) continue;
+    const answer = rowWaitsOnPerson(row) || got.kind === "asks";
+    if (answer || rowWaitsForPlan(row) || rowSettledOnOwnWork(row) || !rowOpen(row)) {
+      events.push({ threadId: row.threadId, ...got });
+      if (answer) answers++;
     }
   }
-  return { lines: events.map(e => e.line), events, marks, open, answers };
+  for (const [id, mark] of before) {
+    if (!marks.has(id) && markOpen(mark)) events.push(goneEvent(id, machine));
+  }
+  return { events, marks, answers };
 }
 
 const goneEvent = (id: string, machine?: string): WatchEvent =>
@@ -320,99 +282,16 @@ export function fleetSummary(rows: FleetRow[], machines = 1): string {
 
 const markState = (mark: string): string => mark.split(/[+~?]/)[0] ?? mark;
 
-export function fleetDeadline(rows: FleetRow[], moreMarks?: Iterable<string>): string {
+export function fleetDeadline(rows: FleetRow[]): string {
   const counts = new Map<string, number>();
   const add = (state: string) => counts.set(state, (counts.get(state) ?? 0) + 1);
   for (const r of rows) if (rowOpen(r) || rowWaitsForPlan(r)) add(rowSettledOnOwnWork(r) ? "waiting on own work" : r.state);
-  if (moreMarks) for (const mark of moreMarks) {
-    const state = markState(mark);
-    if (mark.includes("+asking")) add("asking");
-    else if (state === "parked" || state === "interrupted" || markOpen(mark)) add(state);
-  }
   const parts = [...counts.entries()].map(([s, n]) => `${n} ${s}`).join(", ");
   return `[act] fleet still working${parts ? ` (${parts})` : ""}. Arm the watcher again.`;
 }
 
-export function decodeFleetCursor(cursor: string): Map<string, string> | null {
-  try {
-    const v: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-    if (!Array.isArray(v)) return null;
-    const out = new Map<string, string>();
-    for (const p of v) {
-      if (!Array.isArray(p) || typeof p[0] !== "string" || typeof p[1] !== "string") return null;
-      out.set(p[0], p[1]);
-    }
-    return out;
-  } catch { return null; }
-}
-
-export function offPageMarks(rows: FleetRow[], cursor: Map<string, string> | null): Map<string, string> | null {
-  if (!cursor) return null;
-  for (const r of rows) if (!cursor.has(r.threadId)) return null;
-  const seen = new Set(rows.map(r => r.threadId));
-  const off = new Map<string, string>();
-  for (const [id, mark] of cursor) if (!seen.has(id)) off.set(id, mark);
-  return off;
-}
-
-export function offPageNeedsDetail(off: Map<string, string>): string[] {
-  const ids: string[] = [];
-  for (const [id, mark] of off) {
-    const state = markState(mark);
-    if (state === "needs_input" || state === "interrupted" || state === "quota" || mark.includes("+asking")) ids.push(id);
-  }
-  return ids;
-}
-
-export function fleetPageSettled(rows: FleetRow[], complete: boolean, off: Map<string, string> | null): boolean {
-  if (rows.some(row => rowWaitsForPlan(row) || rowOpen(row))) return false;
-  if (complete) return true;
-  if (!off) return false;
-  for (const mark of off.values()) {
-    const state = markState(mark);
-    if (state === "parked" || state === "interrupted" || mark.includes("+asking") || markOpen(mark)) return false;
-  }
-  return true;
-}
-
-export function fleetSummaryRows(rows: FleetRow[], off?: Map<string, string> | null): FleetRow[] {
-  if (!off?.size) return rows;
-  const extra: FleetRow[] = [];
-  for (const [threadId, mark] of off) extra.push({ threadId, state: markState(mark), live: false, working: false });
-  return [...rows, ...extra];
-}
-
-const atId = (id: string, machine?: string) => `${machine ? `${machine}: ` : ""}${id} (${id})`;
-
-export function offPageEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
-  const out: WatchEvent[] = [];
-  for (const [id, mark] of off) {
-    if (before.get(id) === mark) continue;
-    const state = markState(mark);
-    if (!state || state === "interrupted" || state === "parked" || markOpen(mark)) continue;
-    out.push({ threadId: id, kind: state, line: `[act] ${atId(id, machine)} ${state}`, ...(machine ? { machine } : {}) });
-  }
-  return out;
-}
-
-export function offPageAnswerEvents(before: Map<string, string>, off: Map<string, string>, machine?: string): WatchEvent[] {
-  const out: WatchEvent[] = [];
-  const at = (id: string, kind: WatchKind, said: string) => out.push({ threadId: id, kind, line: `[act] ${atId(id, machine)} ${said}`, ...(machine ? { machine } : {}) });
-  for (const [id, mark] of off) {
-    if (before.get(id) === mark) continue;
-    const state = markState(mark);
-    if (state === "needs_input") at(id, "needs_input", "needs input");
-    else if (mark.includes("+asking")) at(id, "workflow_asks", "workflow asks");
-  }
-  return out;
-}
-
-export function fleetGoneEvents(before: Map<string, string>, rows: FleetRow[], cursor: Map<string, string>, machine?: string): WatchEvent[] {
-  const seen = new Set(rows.map(r => r.threadId));
-  for (const id of cursor.keys()) seen.add(id);
-  const out: WatchEvent[] = [];
-  for (const [id, mark] of before) if (!seen.has(id) && markOpen(mark)) out.push(goneEvent(id, machine));
-  return out;
+export function fleetSettled(rows: FleetRow[]): boolean {
+  return !rows.some(row => rowWaitsForPlan(row) || rowOpen(row));
 }
 
 export interface RunSnap {
@@ -421,7 +300,7 @@ export interface RunSnap {
 
   state: string;
 
-  asks: { title?: string }[];
+  asks: { id?: string; title?: string }[];
 
   waiting?: { reason?: string; until?: number };
 
@@ -464,9 +343,10 @@ export function runStep(snap: RunSnap, before: string | null, machine?: string):
   const at = `${machine ? `${machine}: ` : ""}run ${snap.name || snap.runId} (${snap.runId})`;
   const agents: Record<string, string> = {};
   for (const a of snap.agents ?? []) agents[a.key] = a.state;
-  const run = JSON.stringify([snap.state, snap.asks.length, snap.waiting?.reason ?? null, snap.waiting?.until ?? null]);
-  const mark = `${run.slice(0, -1)},${JSON.stringify(agents)}]`;
-  if (before !== null && mark === before) return { line: null, mark, exit: false };
+  const asks = snap.asks.length ? String(Bun.hash(JSON.stringify(snap.asks))) : 0;
+  const state = [snap.state, asks, snap.waiting?.reason, snap.waiting?.until];
+  const mark = JSON.stringify([...state, agents]);
+  if (mark === before) return { line: null, mark, exit: RUN_ENDS.has(snap.state) };
   if (snap.asks.length > 0 || snap.state === "awaiting_approval") {
     const q = snap.asks[0]?.title?.trim();
     return { line: q ? `[act] ${at} asks: ${q}` : `[act] ${at} asks`, mark, exit: true };
@@ -482,7 +362,7 @@ export function runStep(snap: RunSnap, before: string | null, machine?: string):
   const news = agentNews(snap, prev?.agents ?? {});
   if (snap.state === "waiting") {
 
-    if (prev !== null && prev.run === run) {
+    if (prev !== null && prev.run === JSON.stringify(state)) {
       if (news.length) return { line: `[act] ${at}: ${news.join("; ")}`, mark, exit: false };
       return { line: null, mark, exit: false };
     }
@@ -514,7 +394,7 @@ export function followDeadline(rows: FleetRow[], filters: string): string {
 const FOLLOW_RECENT_MS = 15 * 60_000;
 
 export function primeNews(row: FleetRow, now: number): boolean {
-  if (rowWaitsOnPerson(row)) return true;
+  if (rowWaitsOnPerson(row) || row.asking) return true;
   if (rowOpen(row)) return false;
   return typeof row.updatedAt === "number" && now - row.updatedAt <= FOLLOW_RECENT_MS;
 }
@@ -539,8 +419,4 @@ export function editFollows(prev: Follows, edit: { remove?: boolean; lanePrefixe
 export function followsLabel(f: Follows): string {
   const parts = [...f.lanePrefixes.map(p => `lane prefix ${p}`), ...(f.threads.length ? [`${f.threads.length} named chat${f.threads.length === 1 ? "" : "s"}`] : [])];
   return parts.length ? `${parts.join(", ")}${f.machines ? ` on ${f.machines === "*" ? "every machine" : f.machines}` : ""}` : "nothing";
-}
-
-export function unseen(cursor: string | null, line: string): boolean {
-  return cursor !== line;
 }

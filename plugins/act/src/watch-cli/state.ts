@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writePrivateFile } from "../private-file.js";
 import { followsOf, type Follows } from "../watch.js";
 
 export function readCursor(path: string | null): string | null {
@@ -8,11 +8,7 @@ export function readCursor(path: string | null): string | null {
 }
 
 export function writeCursor(path: string | null, line: string) {
-  if (!path) return;
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, line);
-  renameSync(tmp, path);
+  if (path) writePrivateFile(path, line);
 }
 
 interface Persisted { v: 2; scope: string; cursors: Record<string, string>; marks: Record<string, Record<string, string>>; runs: Record<string, string> }
